@@ -1,0 +1,27 @@
+# 가상환경·캐시
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# 비밀 파일 (값은 절대 커밋하지 않음)
+.env
+.env.local
+secrets/.env
+secrets/*.secret
+.pass
+
+# 실행 중 만들어지는 프로젝트 결과물
+projects/*
+!projects/.gitkeep
+
+# 검증 때 생성되는 샘플(스크립트로 다시 만들 수 있음)
+samples/generated/
+
+# 빌드·배포 산출물
+EXE/
+dist/
+build/
+*.log
+.DS_Store

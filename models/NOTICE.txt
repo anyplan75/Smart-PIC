@@ -1,0 +1,5 @@
+face_detection_yunet_2023mar.onnx
+출처: OpenCV Zoo (https://github.com/opencv/opencv_zoo)
+모델: YuNet face detection, 2023mar
+라이선스: Apache License 2.0
+용도: 사진에서 얼굴을 찾아 초점(focus_x, focus_y)을 잡기 위함
