@@ -1,12 +1,17 @@
 """
 Smart-PIC FastAPI 서버.
 
-브라우저나 다른 프로그램이 아래 주소로 1단계 기능을 시험할 수 있습니다.
+브라우저나 다른 프로그램이 아래 주소로 기능을 시험할 수 있습니다.
   GET  /health
+  GET  /presets
   GET  /projects
   POST /projects              사진·음악을 올려 프로젝트 생성
   POST /projects/{id}/preprocess
   POST /projects/{id}/analyze
+  POST /projects/{id}/motion
+  POST /projects/{id}/grade     1차 색보정. 체크포인트가 있으면 건너뜀
+  POST /projects/{id}/assemble  2차 연결과 final.mp4
+  POST /projects/{id}/video     움직임부터 최종 영상까지
   POST /pipeline              생성부터 분석까지 한 번에
   GET  /projects/{id}
 
@@ -26,7 +31,16 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
-from server.pipeline import run_analyze, run_full_pipeline, run_preprocess
+from modules.presets import list_preset_names, load_presets
+from server.pipeline import (
+    run_analyze,
+    run_assemble,
+    run_full_pipeline,
+    run_grade,
+    run_motion,
+    run_preprocess,
+    run_video,
+)
 from server.project_store import (
     AUDIO_EXTS,
     IMAGE_EXTS,
@@ -43,8 +57,8 @@ load_dotenv(ROOT_DIR / ".env")
 
 app = FastAPI(
     title="Smart-PIC",
-    description="사진과 음악으로 영상 컷 준비를 하는 1단계 서버",
-    version="0.1.0",
+    description="사진과 음악으로 영상을 만드는 서버",
+    version="0.2.0",
 )
 
 
@@ -70,6 +84,12 @@ def _save_uploads(files: list[UploadFile], dest_dir: Path, allowed: set[str]) ->
 def health() -> dict[str, str]:
     """서버가 살아 있는지 확인합니다."""
     return {"status": "ok", "service": "Smart-PIC"}
+
+
+@app.get("/presets")
+def api_presets() -> dict[str, Any]:
+    data = load_presets()
+    return {"default": data.get("default"), "names": list_preset_names(), "presets": data.get("presets")}
 
 
 @app.get("/projects")
@@ -121,6 +141,52 @@ def api_analyze(project_id: str) -> dict[str, Any]:
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return run_analyze(project_dir)
+
+
+@app.post("/projects/{project_id}/motion")
+def api_motion(
+    project_id: str,
+    preset: str = Form("따뜻한 필름"),
+    fit: str = Form("crop"),
+) -> dict[str, Any]:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return run_motion(project_dir, preset_name=preset, fit_mode=fit)
+
+
+@app.post("/projects/{project_id}/grade")
+def api_grade(project_id: str, preset: str = Form("")) -> dict[str, Any]:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return run_grade(project_dir, preset_name=preset or None)
+
+
+@app.post("/projects/{project_id}/assemble")
+def api_assemble(project_id: str, preset: str = Form("")) -> dict[str, Any]:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return run_assemble(project_dir, preset_name=preset or None)
+
+
+@app.post("/projects/{project_id}/video")
+def api_video(
+    project_id: str,
+    preset: str = Form("따뜻한 필름"),
+    fit: str = Form("crop"),
+) -> dict[str, Any]:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    data = run_video(project_dir, preset_name=preset, fit_mode=fit)
+    data["final_mp4"] = str(project_dir / "output" / "final.mp4")
+    return data
 
 
 @app.post("/pipeline")
