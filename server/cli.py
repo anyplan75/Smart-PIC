@@ -1,11 +1,13 @@
 """
-명령줄에서 Smart-PIC 1단계 기능을 시험하는 입구입니다.
+명령줄에서 Smart-PIC 기능을 시험하는 입구입니다.
 
 예시:
   python -m server.cli create --photos samples/generated/photos --audio samples/generated/beat.wav
   python -m server.cli preprocess --project 프로젝트폴더이름
   python -m server.cli analyze --project 프로젝트폴더이름
   python -m server.cli run --name 여행 --photos 사진폴더 --audio 음악.wav
+  python -m server.cli video --project 프로젝트폴더이름 --preset "따뜻한 필름" --fit crop
+  python -m server.cli grade --project 프로젝트폴더이름
   python -m server.cli status --project 프로젝트폴더이름
 """
 
@@ -21,7 +23,16 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from server.pipeline import run_analyze, run_full_pipeline, run_preprocess
+from modules.presets import list_preset_names
+from server.pipeline import (
+    run_analyze,
+    run_assemble,
+    run_full_pipeline,
+    run_grade,
+    run_motion,
+    run_preprocess,
+    run_video,
+)
 from server.project_store import (
     collect_images,
     create_project,
@@ -97,6 +108,62 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_motion(args: argparse.Namespace) -> int:
+    project_dir = resolve_project(args.project)
+    data = run_motion(project_dir, preset_name=args.preset, fit_mode=args.fit)
+    video = data.get("video") or {}
+    print(f"움직임 컷을 만들었습니다: {project_dir}")
+    _print_json({"status": data.get("status"), "clips": video.get("motion_clips")})
+    return 0
+
+
+def cmd_grade(args: argparse.Namespace) -> int:
+    project_dir = resolve_project(args.project)
+    data = run_grade(project_dir, preset_name=args.preset or None)
+    pass1 = (data.get("video") or {}).get("pass1") or {}
+    print(f"1차 색보정이 끝났습니다: {project_dir}")
+    _print_json(
+        {
+            "status": data.get("status"),
+            "processed": pass1.get("processed"),
+            "skipped": pass1.get("skipped"),
+            "done": pass1.get("done"),
+        }
+    )
+    return 0
+
+
+def cmd_assemble(args: argparse.Namespace) -> int:
+    project_dir = resolve_project(args.project)
+    data = run_assemble(project_dir, preset_name=args.preset or None)
+    print(f"2차 연결과 최종 영상이 끝났습니다: {project_dir / 'output' / 'final.mp4'}")
+    _print_json((data.get("video") or {}).get("pass2"))
+    return 0
+
+
+def cmd_video(args: argparse.Namespace) -> int:
+    project_dir = resolve_project(args.project)
+    data = run_video(project_dir, preset_name=args.preset, fit_mode=args.fit)
+    final_path = project_dir / "output" / "final.mp4"
+    print(f"최종 영상을 만들었습니다: {final_path}")
+    _print_json(
+        {
+            "status": data.get("status"),
+            "preset": (data.get("video") or {}).get("preset"),
+            "fit_mode": (data.get("video") or {}).get("fit_mode"),
+            "pass1": (data.get("video") or {}).get("pass1"),
+            "pass2": (data.get("video") or {}).get("pass2"),
+            "final_mp4": str(final_path),
+        }
+    )
+    return 0
+
+
+def cmd_presets(args: argparse.Namespace) -> int:
+    _print_json({"presets": list_preset_names()})
+    return 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     if args.project:
         project_dir = resolve_project(args.project)
@@ -110,7 +177,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Smart-PIC 1단계: 프로젝트 생성, 사진 전처리, 음악 분석"
+        description="Smart-PIC: 프로젝트 생성, 전처리, 음악 분석, 영상 만들기"
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -137,6 +204,31 @@ def build_parser() -> argparse.ArgumentParser:
     status = sub.add_parser("status", help="프로젝트 상태를 봅니다")
     status.add_argument("--project", default="", help="비우면 전체 목록")
     status.set_defaults(func=cmd_status)
+
+    motion = sub.add_parser("motion", help="사진으로 24fps 움직임 컷을 만듭니다")
+    motion.add_argument("--project", required=True, help="projects/ 안의 폴더 이름")
+    motion.add_argument("--preset", default="따뜻한 필름", help="프리셋 이름")
+    motion.add_argument("--fit", default="crop", choices=["crop", "blur_pillar"], help="세로 사진 넣는 방법")
+    motion.set_defaults(func=cmd_motion)
+
+    grade = sub.add_parser("grade", help="1차 색보정. 이미 끝난 컷은 건너뜁니다")
+    grade.add_argument("--project", required=True, help="projects/ 안의 폴더 이름")
+    grade.add_argument("--preset", default="", help="비우면 project.json 프리셋")
+    grade.set_defaults(func=cmd_grade)
+
+    assemble = sub.add_parser("assemble", help="2차 연결과 최종 영상")
+    assemble.add_argument("--project", required=True, help="projects/ 안의 폴더 이름")
+    assemble.add_argument("--preset", default="", help="비우면 project.json 프리셋")
+    assemble.set_defaults(func=cmd_assemble)
+
+    video = sub.add_parser("video", help="움직임부터 final.mp4까지 한 번에")
+    video.add_argument("--project", required=True, help="projects/ 안의 폴더 이름")
+    video.add_argument("--preset", default="따뜻한 필름", help="프리셋 이름")
+    video.add_argument("--fit", default="crop", choices=["crop", "blur_pillar"], help="세로 사진 넣는 방법")
+    video.set_defaults(func=cmd_video)
+
+    presets = sub.add_parser("presets", help="프리셋 이름 목록")
+    presets.set_defaults(func=cmd_presets)
     return parser
 
 

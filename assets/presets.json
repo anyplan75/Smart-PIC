@@ -1,0 +1,32 @@
+{
+  "default": "따뜻한 필름",
+  "presets": {
+    "따뜻한 필름": {
+      "id": "warm_film",
+      "lut": "assets/luts/warm_film.cube",
+      "grain": 8,
+      "vignette": 0.35,
+      "aspect": "16:9",
+      "transition": "fade",
+      "xfade_sec": 0.6
+    },
+    "웅장한 회고": {
+      "id": "epic_memory",
+      "lut": "assets/luts/epic_memory.cube",
+      "grain": 12,
+      "vignette": 0.5,
+      "aspect": "21:9",
+      "transition": "fadeblack",
+      "xfade_sec": 0.8
+    },
+    "차분한 다큐": {
+      "id": "calm_docu",
+      "lut": "assets/luts/calm_docu.cube",
+      "grain": 4,
+      "vignette": 0.22,
+      "aspect": "16:9",
+      "transition": "dissolve",
+      "xfade_sec": 0.5
+    }
+  }
+}
