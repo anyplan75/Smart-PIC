@@ -15,6 +15,7 @@ python3.12 -m venv .venv
 .venv/bin/python scripts/make_samples.py
 .venv/bin/python -m server.cli run --name "영상시험" --photos samples/generated/photos --audio samples/generated/beat.wav
 .venv/bin/python -m server.cli video --project 프로젝트폴더이름 --preset "따뜻한 필름" --fit blur_pillar
+.venv/bin/python -m server.cli video --project 프로젝트폴더이름 --preset "웅장한 회고" --fit crop
 .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
 .venv/bin/python scripts/verify_phase1.py
 .venv/bin/python scripts/verify_phase2.py

@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 
 import httpx
+import numpy as np
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -164,6 +166,119 @@ def verify_cli_video(check: Check) -> Path:
     return project_dir
 
 
+def _frame_at(video: Path, seconds: float, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["ffmpeg", "-y", "-ss", f"{seconds:.2f}", "-i", str(video), "-frames:v", "1", str(dest)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return dest
+
+
+def _dark_bar_heights(image_path: Path, threshold: float = 12.0) -> tuple[int, int, int, int]:
+    arr = np.array(Image.open(image_path).convert("RGB"))
+    height, width = arr.shape[:2]
+    row_mean = arr.mean(axis=(1, 2))
+    dark_top = 0
+    for value in row_mean:
+        if value < threshold:
+            dark_top += 1
+        else:
+            break
+    dark_bot = 0
+    for value in row_mean[::-1]:
+        if value < threshold:
+            dark_bot += 1
+        else:
+            break
+    return width, height, dark_top, dark_bot
+
+
+def verify_219_letterbox(check: Check) -> Path:
+    """21:9 프리셋으로 final.mp4를 만들고 위아래 영화 여백을 확인합니다."""
+    code = cli_main(
+        [
+            "run",
+            "--name",
+            "이일구검증",
+            "--photos",
+            str(PHOTOS),
+            "--audio",
+            str(SAMPLES / "beat.wav"),
+        ]
+    )
+    check.expect(code == 0, "21:9용 1단계 프로젝트 생성")
+    project_dir = _latest("이일구검증_")
+    code = cli_main(
+        ["video", "--project", project_dir.name, "--preset", "웅장한 회고", "--fit", "blur_pillar"]
+    )
+    check.expect(code == 0, "21:9 프리셋 video 실행")
+    final_path = project_dir / "output" / "final.mp4"
+    assembled = project_dir / "output" / "assembled.mp4"
+    check.expect(final_path.is_file(), f"21:9 final.mp4 생성: {final_path}")
+
+    assembled_probe = _probe(assembled)
+    assembled_streams = [s for s in (assembled_probe.get("streams") or []) if s.get("codec_type") == "video"]
+    if assembled_streams:
+        check.expect(int(assembled_streams[0].get("width") or 0) == 1920, "21:9 연결 영상 가로 1920")
+        check.expect(int(assembled_streams[0].get("height") or 0) == 822, f"21:9 연결 영상 세로 822 (실제 {assembled_streams[0].get('height')})")
+
+    probe = _probe(final_path)
+    video_streams = [s for s in (probe.get("streams") or []) if s.get("codec_type") == "video"]
+    check.expect(bool(video_streams), "21:9 final.mp4에 영상 트랙이 있다")
+    if video_streams:
+        check.expect(int(video_streams[0].get("width") or 0) == 1920, "21:9 최종 가로 1920")
+        check.expect(int(video_streams[0].get("height") or 0) == 1080, "21:9 최종은 여백 포함 1080")
+
+    frame = _frame_at(final_path, 8.0, SAMPLES / "frame_219.jpg")
+    width, height, dark_top, dark_bot = _dark_bar_heights(frame)
+    check.expect(width == 1920 and height == 1080, f"21:9 프레임 크기 {width}x{height}")
+    # 1080-822=258, 위아래 약 129픽셀. 인코딩 오차를 조금 허용합니다.
+    check.expect(110 <= dark_top <= 145, f"위쪽 영화 여백이 보인다 (dark_top={dark_top})")
+    check.expect(110 <= dark_bot <= 145, f"아래쪽 영화 여백이 보인다 (dark_bot={dark_bot})")
+    return project_dir
+
+
+def verify_portrait_crop(check: Check) -> Path:
+    """세로 사진을 피사체 중심 크롭으로 넣을 수 있는지 확인합니다."""
+    code = cli_main(
+        [
+            "run",
+            "--name",
+            "크롭검증",
+            "--photos",
+            str(PHOTOS),
+            "--audio",
+            str(SAMPLES / "beat.wav"),
+        ]
+    )
+    check.expect(code == 0, "크롭용 1단계 프로젝트 생성")
+    project_dir = _latest("크롭검증_")
+    code = cli_main(["video", "--project", project_dir.name, "--preset", "따뜻한 필름", "--fit", "crop"])
+    check.expect(code == 0, "crop 모드 video 실행")
+    data = load_project_json(project_dir)
+    video = data.get("video") or {}
+    check.expect(video.get("fit_mode") == "crop", "project.json fit_mode가 crop이다")
+    portrait = next(
+        (item for item in (video.get("motion_clips") or []) if item.get("photo") == "007_g_portrait.jpg"),
+        None,
+    )
+    check.expect(portrait is not None and portrait.get("fit_mode") == "crop", "세로 사진 컷이 crop으로 기록된다")
+    check.expect(portrait is not None and portrait.get("portrait") is True, "세로 사진으로 인식된다")
+
+    frame = _frame_at(project_dir / "output" / "final.mp4", 22.2, SAMPLES / "frame_crop.jpg")
+    arr = np.array(Image.open(frame).convert("RGB"))
+    height, width = arr.shape[:2]
+    left = float(arr[:, :40].mean())
+    right = float(arr[:, -40:].mean())
+    # 크롭이면 좌우에도 사진이 가득 찬다. 블러 기둥보다 가운데만 밝은 형태가 아니다.
+    check.expect(width == 1920 and height == 1080, "크롭 최종 해상도 1920x1080")
+    check.expect(left > 8 and right > 8, f"크롭 화면 좌우에도 사진이 있다 (left={left:.1f}, right={right:.1f})")
+    return project_dir
+
+
 def verify_api(check: Check, project_dir: Path) -> None:
     last_error = None
     for _ in range(30):
@@ -200,14 +315,27 @@ def main() -> int:
     check = Check()
     verify_presets(check)
     project_dir = verify_cli_video(check)
+    project_219 = verify_219_letterbox(check)
+    verify_portrait_crop(check)
     verify_api(check, project_dir)
     print("\n".join(check.lines))
     print(f"\n합계: 통과 {check.ok} / 실패 {check.fail}")
     print(f"final.mp4: {project_dir / 'output' / 'final.mp4'}")
+    print(f"21:9 final.mp4: {project_219 / 'output' / 'final.mp4'}")
     out = ROOT / "samples" / "generated" / "verify_phase2.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(
-        json.dumps({"passed": check.ok, "failed": check.fail, "lines": check.lines, "final": str(project_dir / "output" / "final.mp4")}, ensure_ascii=False, indent=2),
+        json.dumps(
+            {
+                "passed": check.ok,
+                "failed": check.fail,
+                "lines": check.lines,
+                "final": str(project_dir / "output" / "final.mp4"),
+                "final_219": str(project_219 / "output" / "final.mp4"),
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
         encoding="utf-8",
     )
     return 0 if check.fail == 0 else 1
