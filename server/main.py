@@ -15,23 +15,43 @@ Smart-PIC FastAPI 서버.
   POST /pipeline              생성부터 분석까지 한 번에
   GET  /projects/{id}
 
+화면용:
+  POST /ui/projects
+  POST /projects/{id}/storyboard
+  GET  /projects/{id}/preview
+  POST /projects/{id}/render
+  GET  /projects/{id}/events
+  POST /projects/{id}/cancel
+  GET  /projects/{id}/final.mp4
+  GET  /projects/{id}/fcpxml
+
 실행:
   python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+import soundfile as sf
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
+from modules.audio_analyzer import analyze_project
+from modules.fcpxml_exporter import export_fcpxml
 from modules.presets import list_preset_names, load_presets
+from modules.preprocessor import preprocess_project
+from server.jobs import job_snapshot, request_cancel, start_job
 from server.pipeline import (
     run_analyze,
     run_assemble,
@@ -46,10 +66,12 @@ from server.project_store import (
     IMAGE_EXTS,
     ROOT_DIR,
     create_project,
+    find_audio,
     list_projects,
     load_project_json,
     resolve_project,
 )
+from server.storyboard import default_cards, save_storyboard
 
 # 비밀 값이 있으면 secrets/.env 또는 루트 .env 에서만 읽습니다. 코드에는 넣지 않습니다.
 load_dotenv(ROOT_DIR / "secrets" / ".env")
@@ -58,7 +80,14 @@ load_dotenv(ROOT_DIR / ".env")
 app = FastAPI(
     title="Smart-PIC",
     description="사진과 음악으로 영상을 만드는 서버",
-    version="0.2.0",
+    version="0.3.0",
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
@@ -78,6 +107,37 @@ def _save_uploads(files: list[UploadFile], dest_dir: Path, allowed: set[str]) ->
             shutil.copyfileobj(upload.file, handle)
         saved.append(target)
     return saved
+
+
+def _prepare_ui_project(project_dir: Path, preset: str, aspect: str) -> dict[str, Any]:
+    preprocess_project(project_dir)
+    analyze_project(project_dir)
+    data = load_project_json(project_dir)
+    return save_storyboard(
+        project_dir,
+        {
+            "preset": preset,
+            "aspect": aspect,
+            "cards": default_cards(list(data.get("photos") or [])),
+            "intro_title": data.get("name") or "",
+            "outro_text": "함께해 주셔서 고맙습니다",
+        },
+    )
+
+
+def _waveform_peaks(audio_path: Path, buckets: int = 240) -> list[float]:
+    """브라우저 미리보기용으로 음악 파형을 작은 숫자 목록으로 줄입니다."""
+    data, _sr = sf.read(str(audio_path), always_2d=True)
+    mono = np.mean(np.abs(data), axis=1)
+    if mono.size == 0:
+        return [0.0] * buckets
+    size = max(1, int(np.ceil(mono.size / float(buckets))))
+    peaks = []
+    for i in range(buckets):
+        chunk = mono[i * size : (i + 1) * size]
+        peaks.append(float(chunk.max()) if chunk.size else 0.0)
+    top = max(peaks) or 1.0
+    return [round(value / top, 4) for value in peaks]
 
 
 @app.get("/health")
@@ -123,6 +183,161 @@ async def api_create_project(
         project_dir = create_project(name, photo_paths, audio_path)
     data = load_project_json(project_dir)
     return JSONResponse({"project_id": project_dir.name, "project": data})
+
+
+@app.post("/ui/projects")
+async def api_ui_create_project(
+    name: str = Form(""),
+    preset: str = Form("따뜻한 필름"),
+    aspect: str = Form("16:9"),
+    photos: list[UploadFile] = File(default=[]),
+    audio: UploadFile | None = File(default=None),
+) -> dict[str, Any]:
+    """화면 1단계: 프로젝트를 만들고 사진·음악 분석을 끝냅니다."""
+    with tempfile.TemporaryDirectory(prefix="smartpic_") as tmp:
+        tmp_dir = Path(tmp)
+        photo_paths = _save_uploads(photos or [], tmp_dir / "photos", IMAGE_EXTS)
+        if not photo_paths:
+            raise HTTPException(status_code=400, detail="사진을 한 장 이상 넣어 주세요.")
+        audio_path = None
+        if audio is not None and audio.filename:
+            saved = _save_uploads([audio], tmp_dir / "audio", AUDIO_EXTS)
+            audio_path = saved[0] if saved else None
+        if audio_path is None:
+            raise HTTPException(status_code=400, detail="배경음악을 넣어 주세요.")
+        project_dir = create_project(name, photo_paths, audio_path)
+    data = _prepare_ui_project(project_dir, preset, aspect)
+    return {"project_id": project_dir.name, "project": data}
+
+
+@app.post("/projects/{project_id}/storyboard")
+def api_storyboard(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    data = save_storyboard(project_dir, payload)
+    return {"project_id": project_id, "project": data}
+
+
+@app.get("/projects/{project_id}/preview")
+def api_preview(project_id: str) -> dict[str, Any]:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    data = load_project_json(project_dir)
+    audio_path = find_audio(project_dir)
+    peaks = _waveform_peaks(audio_path) if audio_path else []
+    photos = []
+    for photo in data.get("photos") or []:
+        name = photo.get("preprocessed_name") or photo.get("raw_name")
+        photos.append(
+            {
+                "photo": name,
+                "url": f"/projects/{project_id}/media/preprocessed/{name}",
+                "focus_x": photo.get("focus_x"),
+                "focus_y": photo.get("focus_y"),
+            }
+        )
+    return {
+        "project_id": project_id,
+        "name": data.get("name"),
+        "storyboard": data.get("storyboard") or {},
+        "photos": photos,
+        "cuts": (data.get("audio") or {}).get("cuts") or [],
+        "duration_sec": (data.get("audio") or {}).get("duration_sec") or 0,
+        "waveform": peaks,
+        "audio_url": f"/projects/{project_id}/media/audio",
+    }
+
+
+@app.get("/projects/{project_id}/media/preprocessed/{filename}")
+def api_preprocessed_photo(project_id: str, filename: str) -> FileResponse:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    path = project_dir / "preprocessed" / Path(filename).name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="사진이 없습니다.")
+    return FileResponse(path)
+
+
+@app.get("/projects/{project_id}/media/audio")
+def api_audio(project_id: str) -> FileResponse:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    path = find_audio(project_dir)
+    if path is None:
+        raise HTTPException(status_code=404, detail="음악이 없습니다.")
+    return FileResponse(path)
+
+
+@app.post("/projects/{project_id}/render")
+def api_render(project_id: str) -> dict[str, Any]:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    data = load_project_json(project_dir)
+    cards = list((data.get("storyboard") or {}).get("cards") or [])
+    if any(str(card.get("mode")) == "ai" for card in cards):
+        raise HTTPException(status_code=400, detail="AI 생성은 아직 준비되지 않았습니다.")
+    return start_job(project_id, project_dir)
+
+
+@app.get("/projects/{project_id}/job")
+def api_job(project_id: str) -> dict[str, Any]:
+    return job_snapshot(project_id)
+
+
+@app.get("/projects/{project_id}/events")
+async def api_events(project_id: str) -> StreamingResponse:
+    """작업 진행률을 브라우저로 계속 보냅니다."""
+
+    async def generate():
+        while True:
+            snap = job_snapshot(project_id)
+            yield f"data: {json.dumps(snap, ensure_ascii=False)}\n\n"
+            if snap.get("status") in {"done", "error", "cancelled", "idle"}:
+                break
+            await asyncio.sleep(0.4)
+
+    return StreamingResponse(generate(), media_type="text/event-stream")
+
+
+@app.post("/projects/{project_id}/cancel")
+def api_cancel(project_id: str) -> dict[str, Any]:
+    return request_cancel(project_id)
+
+
+@app.get("/projects/{project_id}/final.mp4")
+def api_final(project_id: str) -> FileResponse:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    path = project_dir / "output" / "final.mp4"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="완성 영상이 아직 없습니다.")
+    return FileResponse(path, media_type="video/mp4", filename="final.mp4")
+
+
+@app.get("/projects/{project_id}/fcpxml")
+def api_fcpxml(project_id: str) -> FileResponse:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    path = project_dir / "output" / "timeline.fcpxml"
+    if not path.is_file():
+        export_fcpxml(project_dir)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="FCPXML이 아직 없습니다.")
+    return FileResponse(path, media_type="application/xml", filename="timeline.fcpxml")
 
 
 @app.post("/projects/{project_id}/preprocess")
@@ -229,6 +444,11 @@ async def api_pipeline(
             audio_path = saved[0] if saved else None
         data = run_full_pipeline(name, photo_paths, audio_path)
     return data
+
+
+DIST_DIR = ROOT_DIR / "app" / "dist"
+if DIST_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=str(DIST_DIR), html=True), name="ui")
 
 
 def run() -> None:

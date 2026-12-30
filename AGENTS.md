@@ -1,7 +1,7 @@
 # Smart-PIC — 에이전트 안내
 
-사진과 음악을 받아 프로젝트 폴더를 만들고, 사진을 전처리한 뒤 음악에 맞춰 컷을 나누고, 최종 영상(`output/final.mp4`)까지 만드는 도구입니다.
-지금은 Python + FastAPI 백엔드 1·2단계와 2.5D 움직임입니다. 화면(`app/`)은 아직 없습니다.
+사진과 음악을 받아 프로젝트 폴더를 만들고, 사진을 전처리한 뒤 음악에 맞춰 컷을 나누고, 최종 영상(`output/final.mp4`)과 Final Cut 타임라인(`output/timeline.fcpxml`)까지 만드는 도구입니다.
+Python + FastAPI 백엔드와 React + Vite 다섯 단계 화면이 있습니다.
 
 ## 먼저 읽을 것
 
@@ -20,10 +20,14 @@ python3.12 -m venv .venv
 .venv/bin/python scripts/fetch_lama.py
 .venv/bin/python -m server.cli motion --project 프로젝트폴더이름 --mode 25d --inpaint lama --virtual-focus
 .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
+cd app && npm install && npm run dev
 .venv/bin/python scripts/verify_phase1.py
 .venv/bin/python scripts/verify_phase2.py
 .venv/bin/python scripts/verify_25d.py
+.venv/bin/python scripts/verify_web.py
 ```
+
+화면 개발은 서버를 켠 뒤 `http://127.0.0.1:5173`을 엽니다.
 
 기본 `python3`가 3.15이면 위처럼 `python3.12`로 가상환경을 만듭니다. 과학 계산 묶음이 3.15용으로 아직 없을 수 있습니다.
 영상 만들기는 FFmpeg가 필요합니다.

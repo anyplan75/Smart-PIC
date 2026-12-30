@@ -22,6 +22,10 @@ samples/generated/
 # 깊이 모델 가중치 캐시 (다시 받을 수 있음)
 cache/
 
+# 화면 빌드
+app/node_modules/
+app/dist/
+
 # 빌드·배포 산출물
 EXE/
 dist/

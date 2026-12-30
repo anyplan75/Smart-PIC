@@ -3,7 +3,7 @@
 사진과 음악을 받아 움직이는 영상으로 만드는 도구입니다.
 1단계는 사진 정리와 컷 시간 나누기, 2단계는 움직임·색보정·최종 `final.mp4`,
 이어서 깊이 지도로 앞뒤가 다른 속도로 움직이는 2.5D 컷을 만듭니다.
-화면(앱)은 아직 없습니다.
+브라우저 화면은 다섯 단계만 보여 주고, 완성 영상과 Final Cut용 `timeline.fcpxml`을 저장합니다.
 
 ## 처음 한 번
 
@@ -37,10 +37,15 @@ python3.12 -m venv .venv
 # 서버를 켭니다
 .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
 
-# 다른 터미널에서 검증
+# 다른 터미널에서 화면
+cd app && npm install && npm run dev
+# 브라우저에서 http://127.0.0.1:5173
+
+# 검증
 .venv/bin/python scripts/verify_phase1.py
 .venv/bin/python scripts/verify_phase2.py
 .venv/bin/python scripts/verify_25d.py
+.venv/bin/python scripts/verify_web.py
 ```
 
 2.5D는 16GB 맥에서 소형 깊이 모델을 기본으로 씁니다.
