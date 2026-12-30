@@ -4,6 +4,8 @@ import { apiFetch, apiUrl } from "./api.js";
 const STEPS = ["1 입력", "2 스토리보드", "3 미리보기", "4 만들기", "5 완성"];
 const PRESETS = ["따뜻한 필름", "웅장한 회고", "차분한 다큐"];
 const ASPECTS = ["21:9", "16:9", "9:16"];
+const IMAGE_ACCEPT = ".jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp,image/jpeg,image/png,image/webp,image/tiff,image/bmp";
+const AUDIO_ACCEPT = ".mp3,.wav,.m4a,.aac,.flac,.ogg,.aiff,.aif,audio/mpeg,audio/mp3,audio/wav,audio/x-wav,audio/mp4,audio/aac,audio/flac,audio/ogg,audio/aiff";
 
 async function readError(response) {
   try {
@@ -41,6 +43,9 @@ export default function App() {
   const [batchIntensity, setBatchIntensity] = useState("보통");
   const [page, setPage] = useState(0);
   const pageSize = 24;
+  const [view, setView] = useState("home");
+  const [simpleResult, setSimpleResult] = useState(null);
+  const [audioName, setAudioName] = useState("");
 
   const cards = project?.storyboard?.cards || [];
   const pageCount = Math.max(1, Math.ceil(cards.length / pageSize));
@@ -60,10 +65,6 @@ export default function App() {
       setError("사진을 한 장 이상 넣어 주세요.");
       return;
     }
-    if (!audio) {
-      setError("배경음악을 넣어 주세요.");
-      return;
-    }
     setBusy(true);
     try {
       const body = new FormData();
@@ -71,7 +72,7 @@ export default function App() {
       body.append("preset", preset);
       body.append("aspect", aspect);
       photos.forEach((file) => body.append("photos", file));
-      body.append("audio", audio);
+      if (audio) body.append("audio", audio);
       const response = await apiFetch("/ui/projects", { method: "POST", body });
       if (!response.ok) throw new Error(await readError(response));
       const data = await response.json();
@@ -82,6 +83,68 @@ export default function App() {
       setBudget(data.project?.storyboard?.budget_krw ?? 3000);
       setAiNote(data.project?.storyboard?.ai_note || "");
       setStep(1);
+      return data;
+    } catch (err) {
+      setError(String(err.message || err));
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function quickMake() {
+    const created = await createProject();
+    if (!created) return;
+    setView("quick");
+    setStep(3);
+    try {
+      const response = await apiFetch(`/projects/${created.project_id}/render`, { method: "POST" });
+      if (!response.ok) throw new Error(await readError(response));
+      setJob(await response.json());
+      setWatchId((n) => n + 1);
+    } catch (err) {
+      setError(String(err.message || err));
+    }
+  }
+
+  async function openDetails() {
+    if (projectId) {
+      setView("details");
+      setStep(1);
+      return;
+    }
+    const created = await createProject();
+    if (created) {
+      setView("details");
+      setStep(1);
+    }
+  }
+
+  async function simpleConvert() {
+    setError("");
+    if (!photos.length) {
+      setError("사진을 한 장 이상 넣어 주세요.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const body = new FormData();
+      body.append("name", name);
+      photos.forEach((file) => body.append("photos", file));
+      const response = await apiFetch("/ui/simple-clips", { method: "POST", body });
+      if (!response.ok) throw new Error(await readError(response));
+      const data = await response.json();
+      setSimpleResult(data);
+      setView("simple");
+      try {
+        await apiFetch("/ui/open-folder", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: data.clips_dir }),
+        });
+      } catch {
+        // 폴더 열기가 안 되면 화면에 경로만 보여 줍니다.
+      }
     } catch (err) {
       setError(String(err.message || err));
     } finally {
@@ -243,6 +306,7 @@ export default function App() {
       }
       if (data.status === "review") {
         loadReview();
+        setView("details");
         source.close();
       }
       if (data.status === "error" || data.status === "cancelled") {
@@ -284,16 +348,18 @@ export default function App() {
   return (
     <div className="app">
       <h1>Smart-PIC 맥</h1>
-      <p className="lead">맥에서 사진과 음악으로 영상을 만듭니다. 아래 다섯 단계만 따라가면 됩니다.</p>
-      <div className="steps">
-        {STEPS.map((label, index) => (
-          <span key={label} className={index === step ? "on" : ""}>
-            {label}
-          </span>
-        ))}
-      </div>
+      <p className="lead">사진을 넣고 바로 결과를 받습니다. 스토리보드와 세부 설정은 필요할 때만 엽니다.</p>
+      {view === "details" && (
+        <div className="steps">
+          {STEPS.map((label, index) => (
+            <span key={label} className={index === step ? "on" : ""}>
+              {label}
+            </span>
+          ))}
+        </div>
+      )}
       <div className="panel">
-        {step === 0 && (
+        {view === "home" && (
           <>
             <label>프로젝트 이름</label>
             <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="예: 봄나들이" />
@@ -303,15 +369,112 @@ export default function App() {
               <div className="row" style={{ justifyContent: "center" }}>
                 <input
                   type="file"
-                  accept="image/*"
+                  accept={IMAGE_ACCEPT}
                   multiple
                   onChange={(e) => setPhotos((prev) => [...prev, ...[...e.target.files]])}
                 />
               </div>
               <div>{photos.length ? `${photos.length}장을 골랐습니다.` : "아직 사진이 없습니다."}</div>
             </div>
-            <label>배경음악</label>
-            <input type="file" accept="audio/*" onChange={(e) => setAudio(e.target.files[0] || null)} />
+            <label>배경음악 (없어도 됩니다)</label>
+            <input
+              type="file"
+              accept={AUDIO_ACCEPT}
+              onChange={(e) => {
+                const file = e.target.files[0] || null;
+                setAudio(file);
+                setAudioName(file ? file.name : "");
+              }}
+            />
+            {audioName && <p className="note">고른 음악: {audioName}</p>}
+            <div className="row">
+              <button onClick={quickMake} disabled={busy || !photos.length}>
+                {busy ? "준비하는 중..." : "바로 영상 만들기"}
+              </button>
+              <button className="ghost" onClick={simpleConvert} disabled={busy || !photos.length}>
+                사진만 짧은 영상으로
+              </button>
+              <button className="ghost" onClick={openDetails} disabled={busy || !photos.length}>
+                스토리보드와 세부 설정
+              </button>
+            </div>
+            <p className="note">단순 변환은 사진만 넣으면 됩니다. 음악, 전환, 영화 효과는 넣지 않습니다.</p>
+          </>
+        )}
+
+        {view === "simple" && simpleResult && (
+          <>
+            <p>사진마다 짧은 영상 파일을 만들었습니다. 편집 프로그램에서 아래 폴더를 열면 됩니다.</p>
+            <p className="note">{simpleResult.clips_dir}</p>
+            <p>{simpleResult.count}개 파일 · 각 {simpleResult.seconds}초</p>
+            <div className="row">
+              <button className="ghost" onClick={() => setView("home")}>
+                처음으로
+              </button>
+            </div>
+          </>
+        )}
+
+        {view === "quick" && (step === 3 || step === 4) && (
+          <>
+            {step === 3 && (
+              <>
+                <p>영상을 만드는 중입니다.</p>
+                <div className="progress">
+                  <div style={{ width: `${job?.percent || 0}%` }} />
+                </div>
+                <p>{job?.message || "준비 중"}</p>
+                <div className="row">
+                  <button className="danger" onClick={cancelJob}>
+                    작업 취소
+                  </button>
+                </div>
+              </>
+            )}
+            {step === 4 && (
+              <>
+                <p>완성된 영상을 확인하고 저장하세요.</p>
+                <video src={apiUrl(`/projects/${projectId}/final.mp4`)} controls />
+                <div className="row">
+                  <a href={apiUrl(`/projects/${projectId}/final.mp4`)} download="final.mp4">
+                    <button type="button">완성 영상 저장</button>
+                  </a>
+                  <button className="ghost" onClick={() => setView("home")}>
+                    처음으로
+                  </button>
+                </div>
+              </>
+            )}
+          </>
+        )}
+
+        {view === "details" && step === 0 && (
+          <>
+            <label>프로젝트 이름</label>
+            <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="예: 봄나들이" />
+            <label>사진 넣기</label>
+            <div className="drop" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
+              사진을 여기로 끌어다 놓거나
+              <div className="row" style={{ justifyContent: "center" }}>
+                <input
+                  type="file"
+                  accept={IMAGE_ACCEPT}
+                  multiple
+                  onChange={(e) => setPhotos((prev) => [...prev, ...[...e.target.files]])}
+                />
+              </div>
+              <div>{photos.length ? `${photos.length}장을 골랐습니다.` : "아직 사진이 없습니다."}</div>
+            </div>
+            <label>배경음악 (없어도 됩니다)</label>
+            <input
+              type="file"
+              accept={AUDIO_ACCEPT}
+              onChange={(e) => {
+                const file = e.target.files[0] || null;
+                setAudio(file);
+                setAudioName(file ? file.name : "");
+              }}
+            />
             <label>분위기</label>
             <select value={preset} onChange={(e) => setPreset(e.target.value)}>
               {PRESETS.map((item) => (
@@ -332,7 +495,7 @@ export default function App() {
           </>
         )}
 
-        {step === 1 && (
+        {view === "details" && step === 1 && (
           <>
             <p>사진을 끌어 순서를 바꾸고, 사진마다 움직임과 강도를 고르세요. 여러 장에 같은 설정을 한꺼번에 넣을 수도 있습니다.</p>
             <div className="batch">
@@ -435,8 +598,8 @@ export default function App() {
             )}
             {aiNote && <p className="note">{aiNote}</p>}
             <div className="row">
-              <button className="ghost" onClick={() => setStep(0)}>
-                이전
+              <button className="ghost" onClick={() => { setView("home"); setStep(0); }}>
+                처음으로
               </button>
               <button onClick={goPreview} disabled={busy || overBudget}>
                 다음: 미리보기
@@ -445,7 +608,7 @@ export default function App() {
           </>
         )}
 
-        {step === 2 && preview && (
+        {view === "details" && step === 2 && preview && (
           <>
             <p>음악을 틀어 사진이 바뀌는 호흡을 확인하세요.</p>
             {photoUrl && <img className="preview-photo" src={photoUrl} alt="" />}
@@ -465,7 +628,10 @@ export default function App() {
                 </div>
               ))}
             </div>
-            <audio ref={audioRef} src={apiUrl(preview.audio_url)} controls style={{ width: "100%", marginTop: 12 }} />
+            {preview.has_audio && preview.audio_url && (
+              <audio ref={audioRef} src={apiUrl(preview.audio_url)} controls style={{ width: "100%", marginTop: 12 }} />
+            )}
+            {!preview.has_audio && <p className="note">음악이 없어 사진마다 3초씩 보여 줍니다.</p>}
             <label>도입 제목</label>
             <input type="text" value={intro} onChange={(e) => setIntro(e.target.value)} />
             <label>마무리 문구</label>
@@ -481,7 +647,7 @@ export default function App() {
           </>
         )}
 
-        {step === 3 && job?.status !== "review" && (
+        {view === "details" && step === 3 && job?.status !== "review" && (
           <>
             <p>{job?.message || "작업을 시작합니다."}</p>
             <div className="progress">
@@ -496,7 +662,7 @@ export default function App() {
           </>
         )}
 
-        {step === 3 && job?.status === "review" && (
+        {(view === "details" || view === "quick") && step === 3 && job?.status === "review" && (
           <>
             <p>AI 컷을 확인하세요. 마음에 안 들면 다시 만들거나 2.5D로 바꿀 수 있습니다.</p>
             {(review?.clips || []).map((clip) => (
@@ -526,7 +692,7 @@ export default function App() {
           </>
         )}
 
-        {step === 4 && (
+        {view === "details" && step === 4 && (
           <>
             <p>완성된 영상을 확인하고 저장하세요.</p>
             <video src={apiUrl(`/projects/${projectId}/final.mp4`)} controls />
@@ -539,6 +705,9 @@ export default function App() {
                   FCPXML 저장
                 </button>
               </a>
+              <button className="ghost" onClick={() => { setView("home"); setStep(0); }}>
+                처음으로
+              </button>
             </div>
           </>
         )}

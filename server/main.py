@@ -17,6 +17,8 @@ Smart-PIC FastAPI 서버.
 
 화면용:
   POST /ui/projects
+  POST /ui/simple-clips
+  POST /ui/open-folder
   POST /projects/{id}/storyboard
   GET  /projects/{id}/preview
   POST /projects/{id}/render
@@ -38,6 +40,7 @@ import asyncio
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -69,6 +72,7 @@ from server.pipeline import (
 from server.project_store import (
     AUDIO_EXTS,
     IMAGE_EXTS,
+    PROJECTS_DIR,
     ROOT_DIR,
     create_project,
     find_audio,
@@ -145,6 +149,30 @@ async def connect_guard(request: Request, call_next):
     return JSONResponse({"detail": "연결 암호가 없거나 맞지 않습니다."}, status_code=401)
 
 
+_TYPE_SUFFIX = {
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mp4": ".m4a",
+    "audio/aac": ".aac",
+    "audio/flac": ".flac",
+    "audio/ogg": ".ogg",
+    "audio/aiff": ".aiff",
+    "audio/x-aiff": ".aiff",
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/tiff": ".tif",
+    "image/bmp": ".bmp",
+}
+
+
+def _suffix_from_type(content_type: str | None, allowed: set[str]) -> str:
+    guessed = _TYPE_SUFFIX.get((content_type or "").split(";")[0].strip().lower(), "")
+    return guessed if guessed in allowed else ""
+
+
 def _save_uploads(files: list[UploadFile], dest_dir: Path, allowed: set[str]) -> list[Path]:
     """업로드된 파일을 임시 폴더에 저장합니다."""
     saved: list[Path] = []
@@ -153,7 +181,12 @@ def _save_uploads(files: list[UploadFile], dest_dir: Path, allowed: set[str]) ->
         filename = Path(upload.filename or "upload.bin").name
         suffix = Path(filename).suffix.lower()
         if suffix not in allowed:
-            continue
+            guessed = _suffix_from_type(upload.content_type, allowed)
+            if guessed:
+                filename = f"{Path(filename).stem or 'upload'}{guessed}"
+                suffix = guessed
+            else:
+                continue
         target = dest_dir / filename
         if target.exists():
             target = dest_dir / f"{Path(filename).stem}_{len(saved) + 1}{suffix}"
@@ -290,11 +323,47 @@ async def api_ui_create_project(
         if audio is not None and audio.filename:
             saved = _save_uploads([audio], tmp_dir / "audio", AUDIO_EXTS)
             audio_path = saved[0] if saved else None
-        if audio_path is None:
-            raise HTTPException(status_code=400, detail="배경음악을 넣어 주세요.")
+            if audio_path is None:
+                raise HTTPException(status_code=400, detail="이 음악 파일은 받을 수 없습니다. mp3, wav, m4a 같은 음악 파일을 넣어 주세요.")
         project_dir = create_project(name, photo_paths, audio_path)
     data = _prepare_ui_project(project_dir, preset, aspect)
     return {"project_id": project_dir.name, "project": data}
+
+
+@app.post("/ui/simple-clips")
+async def api_ui_simple_clips(
+    name: str = Form(""),
+    photos: list[UploadFile] = File(default=[]),
+) -> dict[str, Any]:
+    """사진을 짧은 영상 파일로만 바꿔 폴더에 모읍니다."""
+    from modules.simple_clips import make_simple_clips
+
+    with tempfile.TemporaryDirectory(prefix="smartpic_simple_") as tmp:
+        tmp_dir = Path(tmp)
+        photo_paths = _save_uploads(photos or [], tmp_dir / "photos", IMAGE_EXTS)
+        if not photo_paths:
+            raise HTTPException(status_code=400, detail="사진을 한 장 이상 넣어 주세요.")
+        try:
+            return make_simple_clips(photo_paths, name)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/ui/open-folder")
+def api_ui_open_folder(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """맥에서만, 결과 폴더를 Finder로 엽니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 폴더를 열 수 있습니다.")
+    target = Path(str(payload.get("path") or "")).resolve()
+    try:
+        target.relative_to(PROJECTS_DIR.resolve())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="결과 폴더만 열 수 있습니다.") from exc
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="결과 폴더가 없습니다.")
+    subprocess.run(["open", str(target)], check=False)
+    return {"ok": True, "path": str(target)}
 
 
 @app.post("/projects/{project_id}/storyboard")
@@ -335,7 +404,8 @@ def api_preview(project_id: str) -> dict[str, Any]:
         "cuts": (data.get("audio") or {}).get("cuts") or [],
         "duration_sec": (data.get("audio") or {}).get("duration_sec") or 0,
         "waveform": peaks,
-        "audio_url": f"/projects/{project_id}/media/audio",
+        "audio_url": f"/projects/{project_id}/media/audio" if audio_path else "",
+        "has_audio": audio_path is not None,
     }
 
 

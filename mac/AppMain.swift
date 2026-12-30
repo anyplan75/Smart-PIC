@@ -1,4 +1,5 @@
 import Cocoa
+import UniformTypeIdentifiers
 import WebKit
 
 /// 앱이 꺼지지 않도록 대리자를 여기에 붙잡아 둡니다.
@@ -65,7 +66,7 @@ final class MacRootView: NSView {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
     private var window: NSWindow?
     private var rootView: MacRootView?
     private var webView: WKWebView?
@@ -88,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 
         let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
         web.navigationDelegate = self
+        web.uiDelegate = self
         let root = MacRootView(webView: web)
         window.contentView = root
         window.makeKeyAndOrderFront(nil)
@@ -104,6 +106,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    /// 맥 파일 고르기 창에서 mp3 같은 음악과 사진을 고를 수 있게 합니다.
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.allowedContentTypes = allowedTypes(for: parameters)
+        panel.begin { result in
+            if result == .OK {
+                completionHandler(panel.urls)
+            } else {
+                completionHandler(nil)
+            }
+        }
+    }
+
+    private func allowedTypes(for parameters: WKOpenPanelParameters) -> [UTType] {
+        let mimes = (parameters.value(forKey: "_acceptedMIMETypes") as? [String])
+            ?? (parameters.value(forKey: "acceptedMIMETypes") as? [String])
+            ?? []
+        let extensions = (parameters.value(forKey: "_acceptedFileExtensions") as? [String])
+            ?? (parameters.value(forKey: "acceptedFileExtensions") as? [String])
+            ?? []
+        var types: [UTType] = []
+
+        for ext in extensions {
+            let clean = ext.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+            if let type = UTType(filenameExtension: clean), !types.contains(type) {
+                types.append(type)
+            }
+        }
+
+        for mime in mimes {
+            let lower = mime.lowercased()
+            if lower == "audio/*" || lower.hasPrefix("audio/") {
+                if !types.contains(.audio) { types.append(.audio) }
+                if !types.contains(.mp3) { types.append(.mp3) }
+                continue
+            }
+            if lower == "image/*" || lower.hasPrefix("image/") {
+                if !types.contains(.image) { types.append(.image) }
+                continue
+            }
+            if let type = UTType(mimeType: mime), !type.identifier.hasPrefix("dyn."), !types.contains(type) {
+                types.append(type)
+            }
+        }
+
+        if types.isEmpty {
+            types = [.item]
+        }
+        return types
     }
 
     func applicationWillTerminate(_ notification: Notification) {
