@@ -7,6 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from modules.ai_bridge import DEFAULT_BUDGET_KRW, ai_status, estimate_storyboard_cost
 from modules.audio_analyzer import analyze_project
 from modules.presets import list_preset_names, normalize_aspect
 from server.project_store import load_project_json, save_project_json
@@ -24,6 +25,31 @@ def default_cards(photos: list[dict[str, Any]]) -> list[dict[str, Any]]:
             }
         )
     return cards
+
+
+def restore_storyboard_order(project_dir: Path) -> dict[str, Any]:
+    """전처리가 사진 순서를 다시 맞춰도, 스토리보드에서 고른 순서를 되돌립니다."""
+    project_dir = Path(project_dir)
+    data = load_project_json(project_dir)
+    cards = list((data.get("storyboard") or {}).get("cards") or [])
+    photos = list(data.get("photos") or [])
+    if not cards or not photos:
+        return data
+    by_name = {str(item.get("preprocessed_name") or item.get("raw_name")): item for item in photos}
+    ordered = []
+    seen: set[str] = set()
+    for card in cards:
+        name = str(card.get("photo") or "")
+        if name in by_name and name not in seen:
+            ordered.append(by_name[name])
+            seen.add(name)
+    for photo in photos:
+        name = str(photo.get("preprocessed_name") or photo.get("raw_name"))
+        if name not in seen:
+            ordered.append(photo)
+    data["photos"] = ordered
+    save_project_json(project_dir, data)
+    return data
 
 
 def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
@@ -65,6 +91,11 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
     fit = str(payload.get("fit") or (data.get("storyboard") or {}).get("fit") or "crop")
     if fit not in {"crop", "blur_pillar"}:
         fit = "crop"
+    try:
+        budget_krw = int(payload.get("budget_krw") if payload.get("budget_krw") is not None else (data.get("storyboard") or {}).get("budget_krw") or DEFAULT_BUDGET_KRW)
+    except (TypeError, ValueError):
+        budget_krw = DEFAULT_BUDGET_KRW
+    budget_krw = max(0, budget_krw)
 
     old_order = [str(item.get("preprocessed_name") or item.get("raw_name")) for item in photos]
     new_order = [str(item.get("preprocessed_name") or item.get("raw_name")) for item in ordered_photos]
@@ -78,9 +109,14 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
         "inpaint": str(payload.get("inpaint") or "opencv"),
         "virtual_focus": bool(payload.get("virtual_focus")),
         "cards": cards,
-        "ai_ready": False,
-        "ai_note": "AI 생성은 아직 준비되지 않았습니다.",
+        "budget_krw": budget_krw,
+        "ai": ai_status(),
+        "cost": estimate_storyboard_cost(cards, list((data.get("audio") or {}).get("cuts") or [])),
     }
+    cost = data["storyboard"]["cost"]
+    data["storyboard"]["over_budget"] = int(cost.get("estimated_krw") or 0) > budget_krw
+    data["storyboard"]["ai_ready"] = bool((data["storyboard"]["ai"] or {}).get("ready"))
+    data["storyboard"]["ai_note"] = str((data["storyboard"]["ai"] or {}).get("note") or "")
     video = dict(data.get("video") or {})
     video["preset"] = preset
     video["aspect"] = aspect
@@ -89,4 +125,10 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
 
     if old_order != new_order and (data.get("audio") or {}).get("ok"):
         data = analyze_project(project_dir)
-    return load_project_json(project_dir)
+    data = load_project_json(project_dir)
+    story = dict(data.get("storyboard") or {})
+    story["cost"] = estimate_storyboard_cost(list(story.get("cards") or []), list((data.get("audio") or {}).get("cuts") or []))
+    story["over_budget"] = int(story["cost"].get("estimated_krw") or 0) > int(story.get("budget_krw") or 0)
+    data["storyboard"] = story
+    save_project_json(project_dir, data)
+    return data

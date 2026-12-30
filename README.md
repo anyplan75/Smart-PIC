@@ -4,6 +4,7 @@
 1단계는 사진 정리와 컷 시간 나누기, 2단계는 움직임·색보정·최종 `final.mp4`,
 이어서 깊이 지도로 앞뒤가 다른 속도로 움직이는 2.5D 컷을 만듭니다.
 브라우저 화면은 다섯 단계만 보여 주고, 완성 영상과 Final Cut용 `timeline.fcpxml`을 저장합니다.
+AI 컷은 Runway로 만들 수 있고, 열쇠가 없으면 그 컷만 2.5D로 바꿉니다.
 
 ## 처음 한 번
 
@@ -46,6 +47,7 @@ cd app && npm install && npm run dev
 .venv/bin/python scripts/verify_phase2.py
 .venv/bin/python scripts/verify_25d.py
 .venv/bin/python scripts/verify_web.py
+.venv/bin/python scripts/verify_ai.py
 ```
 
 2.5D는 16GB 맥에서 소형 깊이 모델을 기본으로 씁니다.

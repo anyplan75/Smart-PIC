@@ -47,11 +47,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from modules.ai_bridge import ai_status, estimate_storyboard_cost
 from modules.audio_analyzer import analyze_project
 from modules.fcpxml_exporter import export_fcpxml
 from modules.presets import list_preset_names, load_presets
 from modules.preprocessor import preprocess_project
-from server.jobs import job_snapshot, request_cancel, start_job
+from server.jobs import job_snapshot, request_cancel, start_job, start_review_action
+from server.review import review_payload
 from server.pipeline import (
     run_analyze,
     run_assemble,
@@ -283,10 +285,15 @@ def api_render(project_id: str) -> dict[str, Any]:
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     data = load_project_json(project_dir)
-    cards = list((data.get("storyboard") or {}).get("cards") or [])
-    if any(str(card.get("mode")) == "ai" for card in cards):
-        raise HTTPException(status_code=400, detail="AI 생성은 아직 준비되지 않았습니다.")
-    return start_job(project_id, project_dir)
+    story = data.get("storyboard") or {}
+    cost = estimate_storyboard_cost(list(story.get("cards") or []), list((data.get("audio") or {}).get("cuts") or []))
+    budget = int(story.get("budget_krw") or 0)
+    if int(cost.get("estimated_krw") or 0) > budget:
+        raise HTTPException(status_code=400, detail="예상 비용이 예산 상한을 넘어 영상을 만들 수 없습니다.")
+    try:
+        return start_job(project_id, project_dir)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/projects/{project_id}/job")
@@ -302,7 +309,7 @@ async def api_events(project_id: str) -> StreamingResponse:
         while True:
             snap = job_snapshot(project_id)
             yield f"data: {json.dumps(snap, ensure_ascii=False)}\n\n"
-            if snap.get("status") in {"done", "error", "cancelled", "idle"}:
+            if snap.get("status") in {"done", "review", "error", "cancelled", "idle"}:
                 break
             await asyncio.sleep(0.4)
 
@@ -324,6 +331,68 @@ def api_final(project_id: str) -> FileResponse:
     if not path.is_file():
         raise HTTPException(status_code=404, detail="완성 영상이 아직 없습니다.")
     return FileResponse(path, media_type="video/mp4", filename="final.mp4")
+
+
+@app.get("/ai/status")
+def api_ai_status() -> dict[str, Any]:
+    """열쇠 값은 빼고, AI 연결이 준비됐는지만 알려 줍니다."""
+    return ai_status()
+
+
+@app.get("/projects/{project_id}/ai-estimate")
+def api_ai_estimate(project_id: str) -> dict[str, Any]:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    data = load_project_json(project_dir)
+    story = data.get("storyboard") or {}
+    cost = estimate_storyboard_cost(list(story.get("cards") or []), list((data.get("audio") or {}).get("cuts") or []))
+    budget = int(story.get("budget_krw") or 0)
+    return {
+        "project_id": project_id,
+        "budget_krw": budget,
+        "over_budget": int(cost.get("estimated_krw") or 0) > budget,
+        "cost": cost,
+        "ai": ai_status(),
+    }
+
+
+@app.get("/projects/{project_id}/media/clips/{filename}")
+def api_clip_media(project_id: str, filename: str) -> FileResponse:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    name = Path(filename).name
+    graded = project_dir / "clips" / "graded" / name
+    raw = project_dir / "clips" / name
+    path = graded if graded.is_file() else raw
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="컷 영상이 없습니다.")
+    return FileResponse(path, media_type="video/mp4")
+
+
+@app.get("/projects/{project_id}/review")
+def api_review(project_id: str) -> dict[str, Any]:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return review_payload(project_id, project_dir)
+
+
+@app.post("/projects/{project_id}/review")
+def api_review_action(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    action = str(payload.get("action") or "")
+    if action not in {"regenerate", "replace25d", "finish"}:
+        raise HTTPException(status_code=400, detail="검수 작업이 올바르지 않습니다.")
+    clip_index = payload.get("clip_index")
+    return start_review_action(project_id, project_dir, action, None if clip_index is None else int(clip_index))
 
 
 @app.get("/projects/{project_id}/fcpxml")
