@@ -19,6 +19,8 @@ Smart-PIC FastAPI 서버.
   POST /ui/projects
   POST /ui/simple-clips
   POST /ui/open-folder
+  GET  /ui/cut-save
+  POST /ui/cut-save
   POST /projects/{id}/storyboard
   GET  /projects/{id}/preview
   POST /projects/{id}/render
@@ -59,6 +61,7 @@ from modules.audio_analyzer import analyze_project
 from modules.fcpxml_exporter import export_fcpxml
 from modules.presets import list_preset_names, load_presets
 from modules.preprocessor import preprocess_project
+from server.cut_save import copy_cut_file, set_save_dir, status as cut_save_status
 from server.jobs import job_snapshot, request_cancel, start_cut_job, start_job, start_prepare, start_review_action
 from server.review import review_payload
 from server.pipeline import (
@@ -80,6 +83,7 @@ from server.project_store import (
     list_projects,
     load_project_json,
     resolve_project,
+    save_project_json,
 )
 from server.connect_auth import (
     HEADER_NAME,
@@ -438,6 +442,67 @@ def api_ui_open_folder(payload: dict[str, Any], request: Request) -> dict[str, A
         raise HTTPException(status_code=404, detail="결과 폴더가 없습니다.")
     subprocess.run(["open", str(target)], check=False)
     return {"ok": True, "path": str(target)}
+
+
+@app.get("/ui/cut-save")
+def api_cut_save_status(request: Request) -> dict[str, Any]:
+    """지금 촬영 컷을 넣는 폴더를 알려 줍니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 저장 폴더를 볼 수 있습니다.")
+    return cut_save_status()
+
+
+@app.post("/ui/cut-save")
+def api_cut_save_set(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """설정에서 고른 폴더를 촬영 컷 저장 위치로 기억합니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 저장 폴더를 바꿀 수 있습니다.")
+    try:
+        return set_save_dir(str(payload.get("path") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"저장 폴더를 만들지 못했습니다: {exc}") from exc
+
+
+@app.post("/projects/{project_id}/cuts/{filename}/save")
+def api_cut_save_one(project_id: str, filename: str, request: Request) -> dict[str, Any]:
+    """이 컷 저장. 지정한 폴더에 같은 파일을 다시 넣습니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 컷을 저장할 수 있습니다.")
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    name = Path(filename).name
+    source = project_dir / "output" / "cuts" / name
+    if not source.is_file():
+        raise HTTPException(status_code=404, detail="촬영 컷 영상이 없습니다.")
+    previous = None
+    data = load_project_json(project_dir)
+    for item in list((data.get("video") or {}).get("cut_files") or []):
+        if str(item.get("file")) == name and item.get("saved_path"):
+            previous = Path(str(item.get("saved_path")))
+            break
+    try:
+        saved = copy_cut_file(project_dir, source, existing=previous)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"컷을 저장하지 못했습니다: {exc}") from exc
+    data = load_project_json(project_dir)
+    video = dict(data.get("video") or {})
+    files = []
+    for item in list(video.get("cut_files") or []):
+        next_item = dict(item)
+        if str(next_item.get("file")) == name:
+            next_item["saved_path"] = str(saved)
+        files.append(next_item)
+    video["cut_files"] = files
+    data["video"] = video
+    save_project_json(project_dir, data)
+    return {"ok": True, "file": name, "saved_path": str(saved), "save_dir": cut_save_status()["path"]}
 
 
 @app.post("/projects/{project_id}/storyboard")

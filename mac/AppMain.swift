@@ -58,7 +58,7 @@ final class MacRootView: NSView {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var window: NSWindow?
     private var rootView: MacRootView?
     private var webView: WKWebView?
@@ -66,8 +66,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var startedServer = false
     private var refreshTimer: Timer?
     private var scopedRoot: URL?
+    private var scopedSaveDir: URL?
+    private var projectRootURL: URL?
     private let port = 8765
     private let bookmarkKey = "smartpic.projectRootBookmark"
+    private let saveBookmarkKey = "smartpic.cutSaveBookmark"
     private let darkBackground = NSColor(srgbRed: 17 / 255, green: 17 / 255, blue: 17 / 255, alpha: 1)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -82,7 +85,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.backgroundColor = darkBackground
         window.center()
 
-        let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(self, name: "smartpic")
+        let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
         web.setValue(false, forKey: "drawsBackground")
@@ -193,6 +198,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             serverProcess?.terminate()
         }
         scopedRoot?.stopAccessingSecurityScopedResource()
+        scopedSaveDir?.stopAccessingSecurityScopedResource()
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "smartpic",
+              let body = message.body as? [String: Any],
+              let action = body["action"] as? String else {
+            return
+        }
+        if action == "chooseCutSaveFolder" {
+            chooseCutSaveFolder()
+        } else if action == "copyCuts", let projectId = body["projectId"] as? String {
+            copyProjectCuts(projectId: projectId)
+        }
     }
 
     /// 폴더 안의 서버 파일과 파이썬을 실제로 읽을 수 있는지 확인합니다.
@@ -302,6 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             showFolderButton(true)
             return
         }
+        projectRootURL = root
         let python = root.appendingPathComponent(".venv/bin/python")
         if !FileManager.default.isReadableFile(atPath: python.path) {
             showStatus("맥 준비가 아직입니다. Python 가상환경이 없습니다.")
@@ -323,6 +343,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
 
         let ready = waitForHealth(seconds: 40)
+        if ready {
+            self.applyCutSaveFolder()
+        }
         let pageReady = ready && editorPageIsReady()
         DispatchQueue.main.async {
             if pageReady {
@@ -368,6 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         env["SMARTPIC_HOST"] = "127.0.0.1"
         env["SMARTPIC_PORT"] = String(port)
         env["SMARTPIC_PERSONAL"] = "1"
+        env["SMARTPIC_CUT_SAVE_DIR"] = defaultCutSaveDir().path
         process.environment = env
         let logURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("smartpic-server.log")
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
@@ -428,6 +452,111 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             Thread.sleep(forTimeInterval: 0.5)
         }
         return false
+    }
+
+    /// 사진 앱이 쓰는 실제 사진 폴더 안의 Smart PIC 입니다. 보안 상자 안의 가짜 집이 아닙니다.
+    private func defaultCutSaveDir() -> URL {
+        let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Pictures", isDirectory: true)
+        return pictures.appendingPathComponent("Smart PIC", isDirectory: true)
+    }
+
+    private func loadBookmarkedSaveDir() -> URL? {
+        guard let data = UserDefaults.standard.data(forKey: saveBookmarkKey) else {
+            return nil
+        }
+        var stale = false
+        guard let url = try? URL(
+            resolvingBookmarkData: data,
+            options: [.withSecurityScope],
+            relativeTo: nil,
+            bookmarkDataIsStale: &stale
+        ) else {
+            return nil
+        }
+        scopedSaveDir?.stopAccessingSecurityScopedResource()
+        _ = url.startAccessingSecurityScopedResource()
+        scopedSaveDir = url
+        if stale {
+            saveCutSaveBookmark(for: url)
+        }
+        return url
+    }
+
+    private func saveCutSaveBookmark(for url: URL) {
+        guard let data = try? url.bookmarkData(
+            options: [.withSecurityScope],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) else {
+            return
+        }
+        UserDefaults.standard.set(data, forKey: saveBookmarkKey)
+    }
+
+    /// 저장 폴더를 만들고, 서버에 지금 쓰는 위치를 알려 줍니다.
+    private func applyCutSaveFolder() {
+        let folder = loadBookmarkedSaveDir() ?? defaultCutSaveDir()
+        if scopedSaveDir == nil {
+            _ = folder.startAccessingSecurityScopedResource()
+            scopedSaveDir = folder
+        }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        postCutSaveDir(folder.path)
+    }
+
+    private func postCutSaveDir(_ path: String) {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/ui/cut-save") else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["path": path])
+        let semaphore = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: request) { _, _, _ in
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 5)
+    }
+
+    private func chooseCutSaveFolder() {
+        DispatchQueue.main.async {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.allowsMultipleSelection = false
+            panel.canCreateDirectories = true
+            panel.message = "촬영 컷을 넣을 폴더를 고르세요. 기본은 사진 폴더의 Smart PIC 입니다."
+            panel.prompt = "이 폴더 사용"
+            panel.directoryURL = self.scopedSaveDir ?? self.defaultCutSaveDir()
+            panel.begin { result in
+                guard result == .OK, let chosen = panel.url else { return }
+                self.scopedSaveDir?.stopAccessingSecurityScopedResource()
+                _ = chosen.startAccessingSecurityScopedResource()
+                self.scopedSaveDir = chosen
+                self.saveCutSaveBookmark(for: chosen)
+                try? FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    self.postCutSaveDir(chosen.path)
+                    DispatchQueue.main.async {
+                        self.webView?.evaluateJavaScript("window.dispatchEvent(new Event('smartpic-save-folder'))", completionHandler: nil)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 서버가 보안 상자 때문에 저장 폴더에 못 쓰면, 앱이 직접 컷 파일을 복사합니다.
+    private func copyProjectCuts(projectId: String) {
+        guard let root = projectRootURL else { return }
+        let source = root.appendingPathComponent("projects/\(projectId)/output/cuts", isDirectory: true)
+        let dest = scopedSaveDir ?? defaultCutSaveDir()
+        try? FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
+        let files = (try? FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension.lowercased() == "mp4" {
+            let target = dest.appendingPathComponent(file.lastPathComponent)
+            try? FileManager.default.removeItem(at: target)
+            try? FileManager.default.copyItem(at: file, to: target)
+        }
     }
 
     private func showStatus(_ text: String) {

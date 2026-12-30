@@ -112,6 +112,13 @@ input[type="file"] {
 }
 .card label { margin: 8px 0 4px; }
 .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+.row.tight { margin-top: 8px; }
+.save-folder {
+  border: 1px solid var(--line);
+  background: #141414;
+  padding: 10px 12px;
+}
+.save-folder .meta { margin-top: 0; word-break: break-all; }
 button {
   border: 1px solid var(--accent);
   border-radius: 0;

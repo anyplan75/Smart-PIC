@@ -18,6 +18,7 @@ from modules.fcpxml_exporter import export_fcpxml
 from modules.post_ffmpeg import pass1_grade_clips, pass2_assemble
 from modules.preprocessor import preprocess_project
 from modules.storyboard_render import JobCancelled, render_storyboard_clips
+from server.cut_save import copy_exported_cuts, current_save_dir
 from server.project_store import load_project_json, save_project_json
 from server.storyboard import default_cards, restore_storyboard_order, save_storyboard
 
@@ -410,9 +411,13 @@ def _export_cut_files(project_dir: Path, indexes: list[int]) -> list[dict[str, A
         }
         kept[dest_name] = item
         exported.append(item)
+    exported = copy_exported_cuts(project_dir, exported)
+    for item in exported:
+        kept[str(item.get("file"))] = item
     files = [kept[name] for name in sorted(kept)]
     video = dict(data.get("video") or {})
     video["cut_files"] = files
+    video["save_dir"] = str(current_save_dir())
     data["video"] = video
     data["status"] = "cuts"
     save_project_json(project_dir, data)

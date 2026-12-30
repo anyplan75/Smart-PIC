@@ -83,6 +83,8 @@ export default function App() {
   const [watchId, setWatchId] = useState(0);
   const [localCards, setLocalCards] = useState([]);
   const [selected, setSelected] = useState(0);
+  const [saveDir, setSaveDir] = useState("");
+  const [saveNote, setSaveNote] = useState("");
   const preparing = useRef(false);
 
   const serverCards = project?.storyboard?.cards || [];
@@ -269,6 +271,61 @@ export default function App() {
     await apiFetch(`/projects/${projectId}/cancel`, { method: "POST" });
   }
 
+  async function loadSaveDir() {
+    const response = await apiFetch("/ui/cut-save");
+    if (!response.ok) throw new Error(await readError(response));
+    const data = await response.json();
+    setSaveDir(data.path || "");
+    return data;
+  }
+
+  async function setSaveFolder(path) {
+    const response = await apiFetch("/ui/cut-save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    });
+    if (!response.ok) throw new Error(await readError(response));
+    const data = await response.json();
+    setSaveDir(data.path || "");
+    setSaveNote(`저장 폴더를 ${data.path} 로 바꿨습니다.`);
+    return data;
+  }
+
+  async function chooseSaveFolder() {
+    setError("");
+    setSaveNote("");
+    const handler = window.webkit?.messageHandlers?.smartpic;
+    if (handler) {
+      handler.postMessage({ action: "chooseCutSaveFolder" });
+      return;
+    }
+    const typed = window.prompt("촬영 컷을 넣을 폴더의 전체 경로를 적어 주세요.", saveDir || "");
+    if (!typed) return;
+    try {
+      await setSaveFolder(typed);
+    } catch (err) {
+      setError(String(err.message || err));
+    }
+  }
+
+  async function saveOneCut(clip) {
+    setError("");
+    setSaveNote("");
+    try {
+      const response = await apiFetch(`/projects/${projectId}/cuts/${encodeURIComponent(clip.file)}/save`, {
+        method: "POST",
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      const data = await response.json();
+      setSaveNote(`저장했습니다: ${data.saved_path}`);
+      await loadProject(projectId);
+      setPhase("done");
+    } catch (err) {
+      setError(String(err.message || err));
+    }
+  }
+
   function resetHome() {
     setPhase("form");
     setProjectId("");
@@ -295,9 +352,16 @@ export default function App() {
       stored = "";
     }
     const id = fromQuery || stored;
-    if (!id) return undefined;
+    loadSaveDir().catch((err) => setError(String(err.message || err)));
+    const onFolder = () => {
+      loadSaveDir().catch((err) => setError(String(err.message || err)));
+    };
+    window.addEventListener("smartpic-save-folder", onFolder);
+    if (!id) {
+      return () => window.removeEventListener("smartpic-save-folder", onFolder);
+    }
     loadProject(id).catch((err) => setError(String(err.message || err)));
-    return undefined;
+    return () => window.removeEventListener("smartpic-save-folder", onFolder);
   }, []);
 
   useEffect(() => {
@@ -320,6 +384,8 @@ export default function App() {
         const nextProject = data.project;
         if (nextProject) setProject(nextProject);
         else loadProject(projectId).catch((err) => setError(String(err.message || err)));
+        window.webkit?.messageHandlers?.smartpic?.postMessage({ action: "copyCuts", projectId });
+        loadSaveDir().catch(() => {});
         setPhase("done");
         source.close();
       }
@@ -513,6 +579,14 @@ export default function App() {
                 </button>
               ))}
             </div>
+            <label>저장 폴더</label>
+            <div className="save-folder">
+              <p className="meta">{saveDir || "사진 폴더의 Smart PIC"}</p>
+              <p className="note">완성된 컷은 이 폴더에 장마다 따로 넣습니다. 기본 위치는 사진 폴더의 Smart PIC 입니다.</p>
+              <div className="row tight">
+                <button type="button" className="ghost" onClick={chooseSaveFolder}>폴더 고르기</button>
+              </div>
+            </div>
             <div className="row">
               <button className="ghost" onClick={resetHome}>처음으로</button>
               <button onClick={() => startCuts([selected])} disabled={busy || !cards.length}>
@@ -530,15 +604,16 @@ export default function App() {
         {phase === "done" && (
           <>
             <p>사진마다 촬영 컷 파일이 따로 있습니다. 한 편으로 합치지 않았습니다.</p>
+            {saveDir && <p className="note">저장 폴더: {saveDir}</p>}
             {cutFiles.map((clip) => (
               <div className="card" key={clip.file}>
                 <video src={apiUrl(clip.url)} controls />
                 <div>
                   <strong>{Number(clip.index) + 1}. {clip.photo}</strong>
+                  {clip.saved_path && <p className="note">저장됨: {clip.saved_path}</p>}
+                  {clip.save_error && <p className="error">{clip.save_error}</p>}
                   <div className="row">
-                    <a href={apiUrl(clip.url)} download={clip.file}>
-                      <button type="button">이 컷 저장</button>
-                    </a>
+                    <button type="button" onClick={() => saveOneCut(clip)}>이 컷 저장</button>
                   </div>
                 </div>
               </div>
@@ -550,6 +625,7 @@ export default function App() {
           </>
         )}
 
+        {saveNote && <p className="note">{saveNote}</p>}
         {error && <p className="error">{error}</p>}
       </div>
     </div>
