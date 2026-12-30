@@ -336,11 +336,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
 
         let ready = waitForHealth(seconds: 40)
+        let pageReady = ready && editorPageIsReady()
         DispatchQueue.main.async {
-            if ready {
+            if pageReady {
                 self.rootView?.statusLabel.stringValue = "편집 화면을 여는 중입니다."
                 self.webView?.load(URLRequest(url: URL(string: "http://127.0.0.1:\(self.port)/")!))
                 self.refreshTimer = nil
+            } else if ready {
+                self.rootView?.statusLabel.stringValue = "서버는 켜졌지만 편집 화면을 열지 못했습니다. 앱을 다시 열어 주세요."
+                self.showFolderButton(true)
             } else {
                 self.rootView?.statusLabel.stringValue = "서버가 응답하지 않습니다. 잠시 뒤 앱을 다시 열어 주세요."
             }
@@ -392,6 +396,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let extra = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
         env["PATH"] = extra + ":" + (env["PATH"] ?? "")
         return env
+    }
+
+    /// 첫 화면이 실제 편집 화면인지 확인합니다. 오류 글만 오면 성공으로 보지 않습니다.
+    private func editorPageIsReady() -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/") else { return false }
+        let semaphore = DispatchSemaphore(value: 0)
+        var ok = false
+        URLSession.shared.dataTask(with: url) { data, response, _ in
+            if let http = response as? HTTPURLResponse,
+               http.statusCode == 200,
+               let data,
+               let text = String(data: data, encoding: .utf8),
+               text.contains("id=\"root\"") {
+                ok = true
+            }
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 3)
+        return ok
     }
 
     private func serverIsHealthy() -> Bool {

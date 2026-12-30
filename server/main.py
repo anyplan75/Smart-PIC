@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
 import os
 import shutil
 import subprocess
@@ -93,6 +94,39 @@ from server.storyboard import default_cards, save_storyboard
 # 비밀 값이 있으면 secrets/.env 또는 루트 .env 에서만 읽습니다. 코드에는 넣지 않습니다.
 load_dotenv(ROOT_DIR / "secrets" / ".env")
 load_dotenv(ROOT_DIR / ".env")
+
+
+def prepare_sandbox_mimetypes() -> None:
+    """샌드박스 안에서는 맥 시스템 MIME 목록을 읽지 못할 수 있어, 기본 형식만 직접 넣습니다."""
+    # init(files=[]) 는 빈 목록이어도 시스템 파일을 다시 붙입니다. 그래서 목록 자체를 비웁니다.
+    mimetypes.knownfiles = []
+    mimetypes.init()
+    for ext, mime in {
+        ".html": "text/html",
+        ".htm": "text/html",
+        ".css": "text/css",
+        ".js": "text/javascript",
+        ".mjs": "text/javascript",
+        ".json": "application/json",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".ico": "image/x-icon",
+        ".woff": "font/woff",
+        ".woff2": "font/woff2",
+        ".map": "application/json",
+        ".mp3": "audio/mpeg",
+        ".mp4": "video/mp4",
+        ".wasm": "application/wasm",
+        ".txt": "text/plain",
+    }.items():
+        mimetypes.add_type(mime, ext)
+
+
+prepare_sandbox_mimetypes()
 
 PORT = int(os.getenv("SMARTPIC_PORT", "8765"))
 prepare_connect_code()
