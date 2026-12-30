@@ -11,6 +11,9 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/mac/Info.plist" "$APP/Contents/Info.plist"
+if [[ -f "$ROOT/mac/AppIcon.icns" ]]; then
+  cp "$ROOT/mac/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+fi
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 swiftc -O -parse-as-library \

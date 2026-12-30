@@ -8,6 +8,8 @@
 	<string>Smart-PIC 맥</string>
 	<key>CFBundleExecutable</key>
 	<string>Smart-PIC</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.anyplan75.smartpic.mac</string>
 	<key>CFBundleInfoDictionaryVersion</key>
