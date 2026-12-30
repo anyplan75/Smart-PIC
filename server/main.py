@@ -463,6 +463,8 @@ def api_cut_save_set(payload: dict[str, Any], request: Request) -> dict[str, Any
         return set_save_dir(str(payload.get("path") or ""))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"저장 폴더를 만들지 못했습니다: {exc}") from exc
 
@@ -489,6 +491,8 @@ def api_cut_save_one(project_id: str, filename: str, request: Request) -> dict[s
             break
     try:
         saved = copy_cut_file(project_dir, source, existing=previous)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"컷을 저장하지 못했습니다: {exc}") from exc
     data = load_project_json(project_dir)
