@@ -10,6 +10,7 @@ __pycache__/
 .env.local
 secrets/.env
 secrets/*.secret
+secrets/connect-status.json
 .pass
 
 # 실행 중 만들어지는 프로젝트 결과물
@@ -25,6 +26,10 @@ cache/
 # 화면 빌드
 app/node_modules/
 app/dist/
+phone/node_modules/
+phone/dist/
+pad/node_modules/
+pad/dist/
 
 # iOS 빌드 결과. 프로젝트 파일은 올리고, 결과물만 뺍니다.
 app/ios/App/Pods/
@@ -33,6 +38,18 @@ app/ios/App/CapApp-SPM/symlinks/
 app/ios/DerivedData/
 app/ios/build/
 app/ios/**/xcuserdata/
+phone/ios/App/Pods/
+phone/ios/App/App/public/
+phone/ios/App/CapApp-SPM/symlinks/
+phone/ios/DerivedData/
+phone/ios/build/
+phone/ios/**/xcuserdata/
+pad/ios/App/Pods/
+pad/ios/App/App/public/
+pad/ios/App/CapApp-SPM/symlinks/
+pad/ios/DerivedData/
+pad/ios/build/
+pad/ios/**/xcuserdata/
 *.xcarchive
 *.ipa
 
@@ -42,3 +59,5 @@ dist/
 build/
 *.log
 .DS_Store
+Smart-PIC.app/
+mac/build/

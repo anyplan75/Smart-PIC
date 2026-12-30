@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { apiUrl, defaultApiBase, getApiBase, isNativeApp, setApiBase } from "./api.js";
+import { apiFetch, apiUrl } from "./api.js";
 
 const STEPS = ["1 입력", "2 스토리보드", "3 미리보기", "4 만들기", "5 완성"];
 const PRESETS = ["따뜻한 필름", "웅장한 회고", "차분한 다큐"];
@@ -33,12 +33,18 @@ export default function App() {
   const [budget, setBudget] = useState(3000);
   const [review, setReview] = useState(null);
   const [watchId, setWatchId] = useState(0);
-  const [serverUrl, setServerUrl] = useState(getApiBase() || defaultApiBase() || "http://127.0.0.1:8765");
   const dragIndex = useRef(null);
   const audioRef = useRef(null);
   const [playIndex, setPlayIndex] = useState(0);
+  const [selected, setSelected] = useState([]);
+  const [batchMode, setBatchMode] = useState("2d");
+  const [batchIntensity, setBatchIntensity] = useState("보통");
+  const [page, setPage] = useState(0);
+  const pageSize = 24;
 
   const cards = project?.storyboard?.cards || [];
+  const pageCount = Math.max(1, Math.ceil(cards.length / pageSize));
+  const pageCards = cards.slice(page * pageSize, page * pageSize + pageSize);
   const cost = project?.storyboard?.cost || { ai_count: 0, estimated_krw: 0 };
   const overBudget = Boolean(project?.storyboard?.over_budget) || Number(cost.estimated_krw || 0) > Number(budget || 0);
 
@@ -60,14 +66,13 @@ export default function App() {
     }
     setBusy(true);
     try {
-      if (isNativeApp()) setApiBase(serverUrl);
       const body = new FormData();
       body.append("name", name);
       body.append("preset", preset);
       body.append("aspect", aspect);
       photos.forEach((file) => body.append("photos", file));
       body.append("audio", audio);
-      const response = await fetch(apiUrl("/ui/projects"), { method: "POST", body });
+      const response = await apiFetch("/ui/projects", { method: "POST", body });
       if (!response.ok) throw new Error(await readError(response));
       const data = await response.json();
       setProjectId(data.project_id);
@@ -85,7 +90,7 @@ export default function App() {
   }
 
   async function saveBoard(nextCards = cards, extra = {}) {
-    const response = await fetch(apiUrl(`/projects/${projectId}/storyboard`), {
+    const response = await apiFetch(`/projects/${projectId}/storyboard`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -109,6 +114,29 @@ export default function App() {
     try {
       const saved = await saveBoard(next);
       setAiNote(saved?.storyboard?.ai_note || "");
+    } catch (err) {
+      setError(String(err.message || err));
+    }
+  }
+
+  function toggleSelect(photo) {
+    setSelected((prev) => (prev.includes(photo) ? prev.filter((item) => item !== photo) : [...prev, photo]));
+  }
+
+  async function applyBatch(target) {
+    const photosToChange = target === "all" ? cards.map((card) => card.photo) : selected;
+    if (!photosToChange.length) {
+      setError("먼저 사진을 고르거나 모든 사진에 적용을 누르세요.");
+      return;
+    }
+    const next = cards.map((card) =>
+      photosToChange.includes(card.photo) ? { ...card, mode: batchMode, intensity: batchIntensity } : card
+    );
+    setProject({ ...project, storyboard: { ...project.storyboard, cards: next } });
+    try {
+      const saved = await saveBoard(next);
+      setAiNote(saved?.storyboard?.ai_note || "");
+      setError("");
     } catch (err) {
       setError(String(err.message || err));
     }
@@ -140,7 +168,7 @@ export default function App() {
     setBusy(true);
     try {
       await saveBoard();
-      const response = await fetch(apiUrl(`/projects/${projectId}/preview`));
+      const response = await apiFetch(`/projects/${projectId}/preview`);
       if (!response.ok) throw new Error(await readError(response));
       setPreview(await response.json());
       setPlayIndex(0);
@@ -161,7 +189,7 @@ export default function App() {
     setBusy(true);
     try {
       await saveBoard(cards, { intro_title: intro, outro_text: outro });
-      const response = await fetch(apiUrl(`/projects/${projectId}/render`), { method: "POST" });
+      const response = await apiFetch(`/projects/${projectId}/render`, { method: "POST" });
       if (!response.ok) throw new Error(await readError(response));
       setJob(await response.json());
       setReview(null);
@@ -175,11 +203,11 @@ export default function App() {
   }
 
   async function cancelJob() {
-    await fetch(apiUrl(`/projects/${projectId}/cancel`), { method: "POST" });
+    await apiFetch(`/projects/${projectId}/cancel`, { method: "POST" });
   }
 
   async function loadReview() {
-    const response = await fetch(apiUrl(`/projects/${projectId}/review`));
+    const response = await apiFetch(`/projects/${projectId}/review`);
     if (response.ok) setReview(await response.json());
   }
 
@@ -187,7 +215,7 @@ export default function App() {
     setError("");
     setBusy(true);
     try {
-      const response = await fetch(apiUrl(`/projects/${projectId}/review`), {
+      const response = await apiFetch(`/projects/${projectId}/review`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action, clip_index: clipIndex }),
@@ -253,11 +281,10 @@ export default function App() {
 
   const photoUrl = preview?.photos?.[playIndex]?.url ? apiUrl(preview.photos[playIndex].url) : "";
   const colors = ["#e0a15a", "#8fbf7a", "#7aa2d3", "#d38b7a", "#c9a0dc"];
-
   return (
     <div className="app">
-      <h1>Smart-PIC</h1>
-      <p className="lead">사진과 음악으로 영상을 만듭니다. 아래 다섯 단계만 따라가면 됩니다.</p>
+      <h1>Smart-PIC 맥</h1>
+      <p className="lead">맥에서 사진과 음악으로 영상을 만듭니다. 아래 다섯 단계만 따라가면 됩니다.</p>
       <div className="steps">
         {STEPS.map((label, index) => (
           <span key={label} className={index === step ? "on" : ""}>
@@ -268,19 +295,6 @@ export default function App() {
       <div className="panel">
         {step === 0 && (
           <>
-            {isNativeApp() && (
-              <>
-                <label>맥 서버 주소</label>
-                <input
-                  type="text"
-                  value={serverUrl}
-                  onChange={(e) => setServerUrl(e.target.value)}
-                  onBlur={() => setApiBase(serverUrl)}
-                  placeholder="http://127.0.0.1:8765"
-                />
-                <p className="note">아이폰 앱은 영상 엔진이 들어 있지 않습니다. 맥에서 서버를 켠 뒤 그 주소를 적어 주세요. 시뮬레이터는 127.0.0.1을 쓸 수 있습니다.</p>
-              </>
-            )}
             <label>프로젝트 이름</label>
             <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="예: 봄나들이" />
             <label>사진 넣기</label>
@@ -291,7 +305,7 @@ export default function App() {
                   type="file"
                   accept="image/*"
                   multiple
-                  onChange={(e) => setPhotos([...e.target.files])}
+                  onChange={(e) => setPhotos((prev) => [...prev, ...[...e.target.files]])}
                 />
               </div>
               <div>{photos.length ? `${photos.length}장을 골랐습니다.` : "아직 사진이 없습니다."}</div>
@@ -320,7 +334,32 @@ export default function App() {
 
         {step === 1 && (
           <>
-            <p>사진을 끌어 순서를 바꾸고, 사진마다 움직임과 강도를 고르세요.</p>
+            <p>사진을 끌어 순서를 바꾸고, 사진마다 움직임과 강도를 고르세요. 여러 장에 같은 설정을 한꺼번에 넣을 수도 있습니다.</p>
+            <div className="batch">
+              <strong>여러 장에 한꺼번에 적용</strong>
+              <label>움직임</label>
+              <select value={batchMode} onChange={(e) => setBatchMode(e.target.value)}>
+                <option value="2d">2D 기본</option>
+                <option value="25d">2.5D 입체</option>
+                <option value="ai">AI 생성</option>
+              </select>
+              <label>움직임 강도</label>
+              <select value={batchIntensity} onChange={(e) => setBatchIntensity(e.target.value)}>
+                <option>미세</option>
+                <option>보통</option>
+              </select>
+              <div className="row">
+                <button className="ghost" onClick={() => setSelected(cards.map((card) => card.photo))}>
+                  모두 고르기
+                </button>
+                <button className="ghost" onClick={() => setSelected([])}>
+                  고른 것 지우기
+                </button>
+                <button onClick={() => applyBatch("selected")}>고른 사진에 적용</button>
+                <button onClick={() => applyBatch("all")}>모든 사진에 적용</button>
+              </div>
+              <p className="note">{selected.length}장을 골랐습니다. 화면에는 {pageSize}장씩 보여 버벅임을 줄입니다.</p>
+            </div>
             <div className="budget">
               <div>AI 컷 {cost.ai_count || 0}개</div>
               <div>예상 비용 {Number(cost.estimated_krw || 0).toLocaleString("ko-KR")}원</div>
@@ -342,17 +381,27 @@ export default function App() {
               {overBudget && <p className="error">예상 비용이 예산 상한을 넘었습니다. 예산을 올리거나 AI 컷을 줄여 주세요.</p>}
             </div>
             <div className="cards">
-              {cards.map((card, index) => (
+              {pageCards.map((card) => {
+                const index = cards.findIndex((item) => item.photo === card.photo);
+                return (
                 <div
                   key={card.photo}
-                  className="card"
+                  className={`card ${selected.includes(card.photo) ? "picked" : ""}`}
                   draggable
                   onDragStart={(event) => onDragStart(index, event)}
                   onDragOver={(event) => event.preventDefault()}
                   onDrop={(event) => onDropCard(index, event)}
                 >
-                  <img src={apiUrl(`/projects/${projectId}/media/preprocessed/${card.photo}`)} alt="" />
+                  <img loading="lazy" decoding="async" src={apiUrl(`/projects/${projectId}/media/preprocessed/${card.photo}`)} alt="" />
                   <div>
+                    <label className="pick">
+                      <input
+                        type="checkbox"
+                        checked={selected.includes(card.photo)}
+                        onChange={() => toggleSelect(card.photo)}
+                      />
+                      고르기
+                    </label>
                     <strong>{index + 1}. {card.photo}</strong>
                     <label>움직임</label>
                     <select value={card.mode} onChange={(e) => updateCard(index, { mode: e.target.value })}>
@@ -370,8 +419,20 @@ export default function App() {
                     </select>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
+            {cards.length > pageSize && (
+              <div className="row">
+                <button className="ghost" onClick={() => setPage((now) => Math.max(0, now - 1))} disabled={page === 0}>
+                  이전 묶음
+                </button>
+                <span className="note">{page + 1} / {pageCount} 묶음</span>
+                <button className="ghost" onClick={() => setPage((now) => Math.min(pageCount - 1, now + 1))} disabled={page >= pageCount - 1}>
+                  다음 묶음
+                </button>
+              </div>
+            )}
             {aiNote && <p className="note">{aiNote}</p>}
             <div className="row">
               <button className="ghost" onClick={() => setStep(0)}>

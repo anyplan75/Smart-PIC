@@ -27,6 +27,9 @@ Smart-PIC FastAPI 서버.
 
 실행:
   python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
+개인용으로 폰·패드가 붙게 하려면:
+  서버켜기.command 를 더블클릭하거나
+  zsh scripts/start-personal-server.sh
 """
 
 from __future__ import annotations
@@ -42,9 +45,9 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from modules.ai_bridge import ai_status, estimate_storyboard_cost
@@ -73,11 +76,23 @@ from server.project_store import (
     load_project_json,
     resolve_project,
 )
+from server.connect_auth import (
+    HEADER_NAME,
+    codes_match,
+    is_loopback,
+    mac_status,
+    prepare_connect_code,
+    write_status,
+)
 from server.storyboard import default_cards, save_storyboard
 
 # 비밀 값이 있으면 secrets/.env 또는 루트 .env 에서만 읽습니다. 코드에는 넣지 않습니다.
 load_dotenv(ROOT_DIR / "secrets" / ".env")
 load_dotenv(ROOT_DIR / ".env")
+
+PORT = int(os.getenv("SMARTPIC_PORT", "8765"))
+prepare_connect_code()
+write_status(PORT)
 
 app = FastAPI(
     title="Smart-PIC",
@@ -98,6 +113,36 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _request_code(request: Request) -> str:
+    header = request.headers.get(HEADER_NAME) or request.headers.get("X-SmartPIC-Code") or ""
+    query = request.query_params.get("code") or ""
+    return (header or query).strip()
+
+
+def _is_public_path(path: str) -> bool:
+    if path in {"/health", "/pair", "/mac", "/mac/status", "/favicon.ico"}:
+        return True
+    if path.startswith("/assets/"):
+        return True
+    if path in {"/", "/index.html"}:
+        return True
+    return False
+
+
+@app.middleware("http")
+async def connect_guard(request: Request, call_next):
+    """같은 와이파이의 다른 기기는 연결 암호가 있어야 기능을 씁니다."""
+    path = request.url.path
+    client = request.client.host if request.client else ""
+    if path in {"/mac", "/mac/status"} and not is_loopback(client):
+        return JSONResponse({"detail": "맥 안내 화면은 이 맥에서만 볼 수 있습니다."}, status_code=403)
+    if request.method == "OPTIONS" or _is_public_path(path) or is_loopback(client):
+        return await call_next(request)
+    if codes_match(_request_code(request)):
+        return await call_next(request)
+    return JSONResponse({"detail": "연결 암호가 없거나 맞지 않습니다."}, status_code=401)
 
 
 def _save_uploads(files: list[UploadFile], dest_dir: Path, allowed: set[str]) -> list[Path]:
@@ -150,9 +195,42 @@ def _waveform_peaks(audio_path: Path, buckets: int = 240) -> list[float]:
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    """서버가 살아 있는지 확인합니다."""
-    return {"status": "ok", "service": "Smart-PIC"}
+def health() -> dict[str, str | bool]:
+    """서버가 살아 있는지 확인합니다. 암호 값은 넣지 않습니다."""
+    return {"status": "ok", "service": "Smart-PIC", "needs_code": True}
+
+
+@app.post("/pair")
+async def pair(request: Request) -> dict[str, str | bool]:
+    """아이폰·아이패드가 주소와 연결 암호를 확인할 때 씁니다."""
+    given = _request_code(request)
+    if not given:
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        given = str((payload or {}).get("code") or "").strip()
+    if not codes_match(given):
+        raise HTTPException(status_code=401, detail="연결 암호가 맞지 않습니다.")
+    return {"ok": True, "message": "맥 서버에 연결됐습니다."}
+
+
+@app.get("/mac", response_class=HTMLResponse)
+def mac_page(request: Request) -> HTMLResponse:
+    """맥에서 주소와 연결 암호를 보여 주는 안내 화면입니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="맥 안내 화면은 이 맥에서만 볼 수 있습니다.")
+    html = (Path(__file__).resolve().parent / "mac_page.html").read_text(encoding="utf-8")
+    return HTMLResponse(html)
+
+
+@app.get("/mac/status")
+def mac_page_status(request: Request) -> dict:
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="맥 안내 화면은 이 맥에서만 볼 수 있습니다.")
+    return mac_status(PORT)
 
 
 @app.get("/presets")
@@ -531,8 +609,11 @@ def run() -> None:
     """python -m server.main 으로 서버를 켤 때 사용합니다."""
     import uvicorn
 
-    host = os.getenv("SMARTPIC_HOST", "127.0.0.1")
+    personal = os.getenv("SMARTPIC_PERSONAL", "").strip() in {"1", "true", "yes", "on"}
+    default_host = "0.0.0.0" if personal else "127.0.0.1"
+    host = os.getenv("SMARTPIC_HOST", default_host)
     port = int(os.getenv("SMARTPIC_PORT", "8765"))
+    write_status(port)
     uvicorn.run("server.main:app", host=host, port=port, reload=False)
 
 

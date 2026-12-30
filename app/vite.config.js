@@ -14,6 +14,8 @@ export default defineConfig({
       "/ui": "http://127.0.0.1:8765",
       "/pipeline": "http://127.0.0.1:8765",
       "/ai": "http://127.0.0.1:8765",
+      "/pair": "http://127.0.0.1:8765",
+      "/mac": "http://127.0.0.1:8765",
     },
   },
 });
