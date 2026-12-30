@@ -153,6 +153,16 @@ def _run_prepare(project_id: str, project_dir: Path) -> None:
         data = apply_card_durations(data)
         save_project_json(project_dir, data)
         data = _ensure_cards(project_dir)
+        _progress(project_id, "analyze", 1, 1, "사진을 보고 촬영 기법을 고릅니다")
+        try:
+            from modules.ai_director import recommend_project
+
+            data = recommend_project(project_dir)
+        except Exception as exc:
+            notes = list(data.get("notes") or [])
+            notes.append(f"촬영 추천을 건너뛰었습니다: {exc}")
+            data["notes"] = notes
+            save_project_json(project_dir, data)
         _progress(project_id, "analyze", 1, 1, "사진과 음악 분석이 끝났습니다")
         _update(
             project_id,
@@ -514,6 +524,17 @@ def _run_cut_job(project_id: str, project_dir: Path, indexes: list[int] | None) 
 
 
 def start_cut_job(project_id: str, project_dir: Path, indexes: list[int] | None = None) -> dict[str, Any]:
+    data = load_project_json(project_dir)
+    story = data.get("storyboard") or {}
+    cards = list(story.get("cards") or [])
+    chosen_cards = cards
+    if indexes is not None:
+        chosen_cards = [cards[i] for i in indexes if 0 <= i < len(cards)]
+    if chosen_cards:
+        cost = estimate_storyboard_cost(chosen_cards, list((data.get("audio") or {}).get("cuts") or []))
+        budget = int(story.get("budget_krw") or 0)
+        if int(cost.get("estimated_krw") or 0) > budget:
+            raise RuntimeError("예상 비용이 예산 상한을 넘어 영상을 만들 수 없습니다.")
     with _LOCK:
         current = _JOBS.get(project_id) or {}
         if current.get("status") == "running":

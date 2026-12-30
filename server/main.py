@@ -57,6 +57,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 
 from modules.ai_bridge import ai_status, estimate_storyboard_cost
+from modules.config import load_gemini_key
 from modules.audio_analyzer import analyze_project
 from modules.fcpxml_exporter import export_fcpxml
 from modules.presets import list_preset_names, load_presets
@@ -98,6 +99,8 @@ from server.storyboard import default_cards, save_storyboard
 # 비밀 값이 있으면 secrets/.env 또는 루트 .env 에서만 읽습니다. 코드에는 넣지 않습니다.
 load_dotenv(ROOT_DIR / "secrets" / ".env")
 load_dotenv(ROOT_DIR / ".env")
+# 제미나이 열쇠는 ~/Dev/.pass 에서만 읽고, 화면에는 보내지 않습니다.
+load_gemini_key()
 
 
 def prepare_sandbox_mimetypes() -> None:
@@ -600,7 +603,10 @@ async def api_cuts(project_id: str, request: Request) -> dict[str, Any]:
         payload = {}
     if isinstance(payload, dict) and payload.get("indexes") is not None:
         indexes = [int(item) for item in list(payload.get("indexes") or [])]
-    return start_cut_job(project_id, project_dir, indexes)
+    try:
+        return start_cut_job(project_id, project_dir, indexes)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/projects/{project_id}/cuts")

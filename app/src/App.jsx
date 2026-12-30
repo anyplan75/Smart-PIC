@@ -86,12 +86,17 @@ export default function App() {
   const [saveDir, setSaveDir] = useState("");
   const [saveNote, setSaveNote] = useState("");
   const [saveNeedPermission, setSaveNeedPermission] = useState(false);
+  const [budgetKrw, setBudgetKrw] = useState(3000);
+  const [aiStatus, setAiStatus] = useState(null);
   const preparing = useRef(false);
 
   const serverCards = project?.storyboard?.cards || [];
   const cards = serverCards.length ? serverCards : localCards;
   const current = cards[selected] || null;
   const cutFiles = project?.video?.cut_files || job?.cut_files || [];
+  const aiCount = cards.filter((card) => (card.mode || "2d") === "ai").length;
+  const estimatedKrw = Number(project?.storyboard?.cost?.estimated_krw || 0);
+  const overBudget = aiCount > 0 && estimatedKrw > Number(budgetKrw || 0);
 
   const progressText = useMemo(() => {
     if (!job) return "사진을 올리는 중";
@@ -116,6 +121,7 @@ export default function App() {
     setProject(data);
     setPreset(data?.storyboard?.preset || "따뜻한 필름");
     setAspect(data?.storyboard?.aspect || "16:9");
+    setBudgetKrw(Number(data?.storyboard?.budget_krw ?? 3000));
     setName(data?.name || "");
     setLocalCards([]);
     setSelected(0);
@@ -193,6 +199,9 @@ export default function App() {
         cards: nextCards,
         cinematic_auto: false,
         lock_durations: true,
+        budget_krw: budgetKrw,
+        intro_title: project?.storyboard?.intro_title,
+        outro_text: project?.storyboard?.outro_text,
       }),
     });
     if (!response.ok) throw new Error(await readError(response));
@@ -245,6 +254,10 @@ export default function App() {
     }
     if (!serverCards.length) {
       await startPrepare(photos);
+      return;
+    }
+    if (overBudget) {
+      setError("예상 비용이 예산 상한을 넘어 영상을 만들 수 없습니다.");
       return;
     }
     setBusy(true);
@@ -356,6 +369,12 @@ export default function App() {
     }
     const id = fromQuery || stored;
     loadSaveDir().catch((err) => setError(String(err.message || err)));
+    apiFetch("/ai/status")
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (data) setAiStatus(data);
+      })
+      .catch(() => {});
     const onFolder = () => {
       loadSaveDir().catch((err) => setError(String(err.message || err)));
     };
@@ -375,8 +394,10 @@ export default function App() {
       setJob(data);
       if (data.status === "prepared") {
         const nextProject = data.project;
-        if (nextProject) setProject(nextProject);
-        else loadProject(projectId).catch((err) => setError(String(err.message || err)));
+        if (nextProject) {
+          setProject(nextProject);
+          setBudgetKrw(Number(nextProject?.storyboard?.budget_krw ?? 3000));
+        } else loadProject(projectId).catch((err) => setError(String(err.message || err)));
         setLocalCards([]);
         setSelected(0);
         setPhase("form");
@@ -424,6 +445,7 @@ export default function App() {
                 {[
                   { id: "2d", label: "2D" },
                   { id: "25d", label: "2.5D" },
+                  { id: "ai", label: "AI" },
                 ].map((item) => (
                   <button
                     key={item.id}
@@ -566,6 +588,34 @@ export default function App() {
 
             {renderPhotoSettings(current, selected, mode === "detail")}
 
+            {cards.length > 0 && (
+              <div className="ai-budget">
+                <label>AI 컷</label>
+                <p className="meta">AI 컷 {aiCount}장 · 예상 {estimatedKrw.toLocaleString("ko-KR")}원 · 예산 상한 {Number(budgetKrw || 0).toLocaleString("ko-KR")}원</p>
+                {project?.storyboard?.intro_title && (
+                  <p className="note">도입 제목: {project.storyboard.intro_title}</p>
+                )}
+                {project?.storyboard?.outro_text && (
+                  <p className="note">마무리 문구: {project.storyboard.outro_text}</p>
+                )}
+                {aiStatus?.note && <p className="note">{aiStatus.note}</p>}
+                <label>예산 상한(원)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="100"
+                  value={budgetKrw}
+                  onChange={(e) => setBudgetKrw(Number(e.target.value))}
+                  onBlur={() => {
+                    if (projectId && serverCards.length) saveBoard(cards).catch((err) => setError(String(err.message || err)));
+                  }}
+                />
+                {overBudget && (
+                  <p className="error">예상 비용이 예산 상한을 넘어 촬영 컷 만들기 단추를 잠갔습니다.</p>
+                )}
+              </div>
+            )}
+
             <label>프리셋</label>
             <div className="chips">
               {PRESETS.map((item) => (
@@ -595,11 +645,11 @@ export default function App() {
             </div>
             <div className="row">
               <button className="ghost" onClick={resetHome}>처음으로</button>
-              <button onClick={() => startCuts([selected])} disabled={busy || !cards.length}>
+              <button onClick={() => startCuts([selected])} disabled={busy || !cards.length || overBudget}>
                 이 사진 촬영 컷 만들기
               </button>
               {cards.length > 1 && (
-                <button className="ghost" onClick={() => startCuts(null)} disabled={busy || !cards.length}>
+                <button className="ghost" onClick={() => startCuts(null)} disabled={busy || !cards.length || overBudget}>
                   넣은 사진 모두 각각 만들기
                 </button>
               )}
