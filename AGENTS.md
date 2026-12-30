@@ -32,7 +32,7 @@ AI 열쇠는 `secrets/.env`의 `RUNWAY_API_KEY`에만 둡니다. 유료 호출�
 
 화면 개발은 서버를 켠 뒤 `http://127.0.0.1:5173`을 엽니다.
 
-아이폰 앱은 `cd app && npm run build && npx cap sync ios` 뒤에 시뮬레이터로 엽니다. Xcode 명령 앞에는 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`를 붙입니다. 실제 App Store Connect 업로드는 사용자 로그인과 팀 확인 전에는 하지 않습니다.
+아이폰 앱은 `cd app && npm run build && npx cap sync ios` 뒤에 시뮬레이터로 엽니다. Xcode 명령 앞에는 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`를 붙입니다. App Store 내보내기와 업로드는 `scripts/ios-testflight-upload.sh`를 쓰고, 열쇠는 `~/.appstoreconnect/private_keys`만 읽습니다. 열쇠 값은 출력하지 않습니다.
 
 기본 `python3`가 3.15이면 위처럼 `python3.12`로 가상환경을 만듭니다. 과학 계산 묶음이 3.15용으로 아직 없을 수 있습니다.
 영상 만들기는 FFmpeg가 필요합니다.

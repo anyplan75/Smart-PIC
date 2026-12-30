@@ -20,3 +20,4 @@ React + Vite 웹 화면입니다. 다섯 단계만 보여 줍니다.
 아이폰 앱에 화면을 다시 넣으려면 `npm run build` 다음 `npx cap sync ios`를 실행합니다.
 시뮬레이터에서는 맥 서버 주소를 `http://127.0.0.1:8765`로 두면 됩니다.
 실제 아이폰에서는 맥의 와이파이 주소를 적고, 서버를 `--host 0.0.0.0`으로 켭니다.
+App Store 내보내기는 저장소 루트에서 `SKIP_UPLOAD=1 zsh scripts/ios-testflight-upload.sh`를 실행합니다.
