@@ -1,7 +1,8 @@
 # Smart-PIC
 
 사진과 음악을 받아 움직이는 영상으로 만드는 도구입니다.
-1단계는 사진 정리와 컷 시간 나누기, 2단계는 움직임·색보정·최종 `final.mp4` 입니다.
+1단계는 사진 정리와 컷 시간 나누기, 2단계는 움직임·색보정·최종 `final.mp4`,
+이어서 깊이 지도로 앞뒤가 다른 속도로 움직이는 2.5D 컷을 만듭니다.
 화면(앱)은 아직 없습니다.
 
 ## 처음 한 번
@@ -26,12 +27,25 @@ python3.12 -m venv .venv
 # 2단계: 움직임부터 final.mp4까지 (프로젝트 폴더 이름은 실행 결과에 나옵니다)
 .venv/bin/python -m server.cli video --project 프로젝트폴더이름 --preset "따뜻한 필름" --fit blur_pillar
 
+# 2.5D: 앞은 빠르게, 뒤는 천천히 움직이는 컷
+.venv/bin/python -m server.cli motion --project 프로젝트폴더이름 --mode 25d --inpaint opencv --virtual-focus
+
+# 고품질 빈틈 메우기(LaMa). 메인 numpy/pillow/torch 는 바꾸지 않습니다.
+.venv/bin/python scripts/fetch_lama.py
+.venv/bin/python -m server.cli motion --project 프로젝트폴더이름 --mode 25d --inpaint lama --virtual-focus
+
 # 서버를 켭니다
 .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
 
 # 다른 터미널에서 검증
 .venv/bin/python scripts/verify_phase1.py
 .venv/bin/python scripts/verify_phase2.py
+.venv/bin/python scripts/verify_25d.py
 ```
+
+2.5D는 16GB 맥에서 소형 깊이 모델을 기본으로 씁니다.
+이미 만든 컷은 다시 만들지 않습니다.
+LaMa 가중치가 있으면 `--inpaint lama`로 빈틈을 메웁니다.
+가중치가 없거나 실행이 실패하면 앱이 멈추지 않고 OpenCV로 되돌립니다.
 
 자세한 폴더 설명은 `전체구조안내서.md`를 보세요.

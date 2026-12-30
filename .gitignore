@@ -19,6 +19,9 @@ projects/*
 # 검증 때 생성되는 샘플(스크립트로 다시 만들 수 있음)
 samples/generated/
 
+# 깊이 모델 가중치 캐시 (다시 받을 수 있음)
+cache/
+
 # 빌드·배포 산출물
 EXE/
 dist/

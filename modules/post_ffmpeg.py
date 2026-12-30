@@ -508,10 +508,40 @@ def render_video(
     project_dir: Path,
     preset_name: str | None = None,
     fit_mode: str = "crop",
+    cut_mode: str | None = None,
+    depth_model: str | None = None,
+    inpaint_mode: str = "opencv",
+    virtual_focus: bool = False,
 ) -> dict[str, Any]:
     """움직임 → 1차 색보정 → 2차 연결과 음향까지 진행합니다."""
+    from modules.depth_25d import render_project_clips_25d
     from modules.motion_2d import render_project_clips
+    from server.project_store import load_project_json, save_project_json
 
-    render_project_clips(project_dir, preset_name=preset_name, fit_mode=fit_mode)
+    data = load_project_json(project_dir)
+    saved = str((data.get("video") or {}).get("cut_mode") or "2d")
+    requested = (cut_mode or "").strip().lower()
+    if requested in {"25d", "2.5d", "depth"}:
+        mode = "25d"
+    elif requested in {"2d"}:
+        mode = "2d"
+    else:
+        mode = "25d" if saved in {"25d", "2.5d"} else "2d"
+    video = dict(data.get("video") or {})
+    video["cut_mode"] = mode
+    data["video"] = video
+    save_project_json(project_dir, data)
+
+    if mode == "25d":
+        render_project_clips_25d(
+            project_dir,
+            preset_name=preset_name,
+            fit_mode=fit_mode,
+            depth_model=depth_model,
+            inpaint_mode=inpaint_mode,
+            virtual_focus=virtual_focus,
+        )
+    else:
+        render_project_clips(project_dir, preset_name=preset_name, fit_mode=fit_mode)
     pass1_grade_clips(project_dir, preset_name=preset_name)
     return pass2_assemble(project_dir, preset_name=preset_name)

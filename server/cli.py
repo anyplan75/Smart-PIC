@@ -7,6 +7,7 @@
   python -m server.cli analyze --project 프로젝트폴더이름
   python -m server.cli run --name 여행 --photos 사진폴더 --audio 음악.wav
   python -m server.cli video --project 프로젝트폴더이름 --preset "따뜻한 필름" --fit crop
+  python -m server.cli motion --project 프로젝트폴더이름 --mode 25d --inpaint opencv
   python -m server.cli grade --project 프로젝트폴더이름
   python -m server.cli status --project 프로젝트폴더이름
 """
@@ -110,10 +111,27 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_motion(args: argparse.Namespace) -> int:
     project_dir = resolve_project(args.project)
-    data = run_motion(project_dir, preset_name=args.preset, fit_mode=args.fit)
+    data = run_motion(
+        project_dir,
+        preset_name=args.preset,
+        fit_mode=args.fit,
+        cut_mode=args.mode,
+        depth_model=args.depth_model,
+        inpaint_mode=args.inpaint,
+        virtual_focus=args.virtual_focus,
+        reuse=not args.no_reuse,
+    )
     video = data.get("video") or {}
     print(f"움직임 컷을 만들었습니다: {project_dir}")
-    _print_json({"status": data.get("status"), "clips": video.get("motion_clips")})
+    _print_json(
+        {
+            "status": data.get("status"),
+            "cut_mode": video.get("cut_mode"),
+            "depth": video.get("depth"),
+            "clips": video.get("motion_clips"),
+            "notes": data.get("notes"),
+        }
+    )
     return 0
 
 
@@ -143,7 +161,15 @@ def cmd_assemble(args: argparse.Namespace) -> int:
 
 def cmd_video(args: argparse.Namespace) -> int:
     project_dir = resolve_project(args.project)
-    data = run_video(project_dir, preset_name=args.preset, fit_mode=args.fit)
+    data = run_video(
+        project_dir,
+        preset_name=args.preset,
+        fit_mode=args.fit,
+        cut_mode=args.mode,
+        depth_model=args.depth_model,
+        inpaint_mode=args.inpaint,
+        virtual_focus=args.virtual_focus,
+    )
     final_path = project_dir / "output" / "final.mp4"
     print(f"최종 영상을 만들었습니다: {final_path}")
     _print_json(
@@ -151,6 +177,8 @@ def cmd_video(args: argparse.Namespace) -> int:
             "status": data.get("status"),
             "preset": (data.get("video") or {}).get("preset"),
             "fit_mode": (data.get("video") or {}).get("fit_mode"),
+            "cut_mode": (data.get("video") or {}).get("cut_mode"),
+            "depth": (data.get("video") or {}).get("depth"),
             "pass1": (data.get("video") or {}).get("pass1"),
             "pass2": (data.get("video") or {}).get("pass2"),
             "final_mp4": str(final_path),
@@ -209,6 +237,11 @@ def build_parser() -> argparse.ArgumentParser:
     motion.add_argument("--project", required=True, help="projects/ 안의 폴더 이름")
     motion.add_argument("--preset", default="따뜻한 필름", help="프리셋 이름")
     motion.add_argument("--fit", default="crop", choices=["crop", "blur_pillar"], help="세로 사진 넣는 방법")
+    motion.add_argument("--mode", default="", choices=["", "2d", "25d"], help="비우면 project.json 컷 모드. 처음은 2d")
+    motion.add_argument("--depth-model", default="small", choices=["small", "medium"], help="깊이 모델 크기")
+    motion.add_argument("--inpaint", default="opencv", choices=["opencv", "lama"], help="빈틈 메우기")
+    motion.add_argument("--virtual-focus", action="store_true", help="깊이 기반 배경 흐림")
+    motion.add_argument("--no-reuse", action="store_true", help="이미 만든 컷도 다시 만듦")
     motion.set_defaults(func=cmd_motion)
 
     grade = sub.add_parser("grade", help="1차 색보정. 이미 끝난 컷은 건너뜁니다")
@@ -225,6 +258,10 @@ def build_parser() -> argparse.ArgumentParser:
     video.add_argument("--project", required=True, help="projects/ 안의 폴더 이름")
     video.add_argument("--preset", default="따뜻한 필름", help="프리셋 이름")
     video.add_argument("--fit", default="crop", choices=["crop", "blur_pillar"], help="세로 사진 넣는 방법")
+    video.add_argument("--mode", default="", choices=["", "2d", "25d"], help="비우면 project.json 컷 모드. 처음은 2d")
+    video.add_argument("--depth-model", default="small", choices=["small", "medium"], help="깊이 모델 크기")
+    video.add_argument("--inpaint", default="opencv", choices=["opencv", "lama"], help="빈틈 메우기")
+    video.add_argument("--virtual-focus", action="store_true", help="깊이 기반 배경 흐림")
     video.set_defaults(func=cmd_video)
 
     presets = sub.add_parser("presets", help="프리셋 이름 목록")
