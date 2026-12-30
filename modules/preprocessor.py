@@ -245,6 +245,10 @@ def preprocess_project(project_dir: Path) -> dict[str, Any]:
     raw_dir = project_dir / "raw"
     out_dir = project_dir / "preprocessed"
     out_dir.mkdir(parents=True, exist_ok=True)
+    # 다시 전처리할 때 예전 결과 이름을 남겨 두면 _2 이름이 생겨
+    # 스토리보드 카드와 컷 이름이 어긋납니다. 생성된 결과만 지우고 원본 raw/ 는 그대로 둡니다.
+    for old in out_dir.glob("*.jpg"):
+        old.unlink()
 
     raw_files = [
         path

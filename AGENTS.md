@@ -25,7 +25,10 @@ cd app && npm install && npm run dev
 .venv/bin/python scripts/verify_phase2.py
 .venv/bin/python scripts/verify_25d.py
 .venv/bin/python scripts/verify_web.py
+.venv/bin/python scripts/verify_ai.py
 ```
+
+AI 열쇠는 `secrets/.env`의 `RUNWAY_API_KEY`에만 둡니다. 유료 호출은 기본으로 꺼져 있습니다.
 
 화면 개발은 서버를 켠 뒤 `http://127.0.0.1:5173`을 엽니다.
 

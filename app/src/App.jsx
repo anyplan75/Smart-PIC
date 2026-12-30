@@ -29,11 +29,16 @@ export default function App() {
   const [outro, setOutro] = useState("함께해 주셔서 고맙습니다");
   const [job, setJob] = useState(null);
   const [aiNote, setAiNote] = useState("");
+  const [budget, setBudget] = useState(3000);
+  const [review, setReview] = useState(null);
+  const [watchId, setWatchId] = useState(0);
   const dragIndex = useRef(null);
   const audioRef = useRef(null);
   const [playIndex, setPlayIndex] = useState(0);
 
   const cards = project?.storyboard?.cards || [];
+  const cost = project?.storyboard?.cost || { ai_count: 0, estimated_krw: 0 };
+  const overBudget = Boolean(project?.storyboard?.over_budget) || Number(cost.estimated_krw || 0) > Number(budget || 0);
 
   function onDrop(event) {
     event.preventDefault();
@@ -66,6 +71,8 @@ export default function App() {
       setProject(data.project);
       setIntro(data.project?.storyboard?.intro_title || data.project?.name || "");
       setOutro(data.project?.storyboard?.outro_text || "함께해 주셔서 고맙습니다");
+      setBudget(data.project?.storyboard?.budget_krw ?? 3000);
+      setAiNote(data.project?.storyboard?.ai_note || "");
       setStep(1);
     } catch (err) {
       setError(String(err.message || err));
@@ -84,6 +91,7 @@ export default function App() {
         cards: nextCards,
         intro_title: extra.intro_title ?? intro,
         outro_text: extra.outro_text ?? outro,
+        budget_krw: extra.budget_krw ?? budget,
       }),
     });
     if (!response.ok) throw new Error(await readError(response));
@@ -92,14 +100,15 @@ export default function App() {
     return data.project;
   }
 
-  function updateCard(index, patch) {
+  async function updateCard(index, patch) {
     const next = cards.map((card, i) => (i === index ? { ...card, ...patch } : card));
-    if (patch.mode === "ai") {
-      setAiNote("AI 생성은 아직 준비되지 않았습니다.");
-    } else {
-      setAiNote("");
-    }
     setProject({ ...project, storyboard: { ...project.storyboard, cards: next } });
+    try {
+      const saved = await saveBoard(next);
+      setAiNote(saved?.storyboard?.ai_note || "");
+    } catch (err) {
+      setError(String(err.message || err));
+    }
   }
 
   function onDragStart(index, event) {
@@ -121,9 +130,8 @@ export default function App() {
 
   async function goPreview() {
     setError("");
-    if (cards.some((card) => card.mode === "ai")) {
-      setAiNote("AI 생성은 아직 준비되지 않았습니다.");
-      setError("AI 생성은 아직 준비되지 않았습니다. 2D 또는 2.5D를 골라 주세요.");
+    if (overBudget) {
+      setError("예상 비용이 예산 상한을 넘어 다음으로 갈 수 없습니다.");
       return;
     }
     setBusy(true);
@@ -143,12 +151,18 @@ export default function App() {
 
   async function startRender() {
     setError("");
+    if (overBudget) {
+      setError("예상 비용이 예산 상한을 넘어 영상을 만들 수 없습니다.");
+      return;
+    }
     setBusy(true);
     try {
       await saveBoard(cards, { intro_title: intro, outro_text: outro });
       const response = await fetch(`/projects/${projectId}/render`, { method: "POST" });
       if (!response.ok) throw new Error(await readError(response));
       setJob(await response.json());
+      setReview(null);
+      setWatchId((n) => n + 1);
       setStep(3);
     } catch (err) {
       setError(String(err.message || err));
@@ -161,6 +175,31 @@ export default function App() {
     await fetch(`/projects/${projectId}/cancel`, { method: "POST" });
   }
 
+  async function loadReview() {
+    const response = await fetch(`/projects/${projectId}/review`);
+    if (response.ok) setReview(await response.json());
+  }
+
+  async function reviewAction(action, clipIndex) {
+    setError("");
+    setBusy(true);
+    try {
+      const response = await fetch(`/projects/${projectId}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, clip_index: clipIndex }),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      setJob(await response.json());
+      setWatchId((n) => n + 1);
+      setStep(3);
+    } catch (err) {
+      setError(String(err.message || err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   useEffect(() => {
     if (step !== 3 || !projectId) return undefined;
     const source = new EventSource(`/projects/${projectId}/events`);
@@ -171,6 +210,10 @@ export default function App() {
         setStep(4);
         source.close();
       }
+      if (data.status === "review") {
+        loadReview();
+        source.close();
+      }
       if (data.status === "error" || data.status === "cancelled") {
         setError(data.message || "작업이 멈췄습니다.");
         source.close();
@@ -178,7 +221,7 @@ export default function App() {
     };
     source.onerror = () => source.close();
     return () => source.close();
-  }, [step, projectId]);
+  }, [step, projectId, watchId]);
 
   useEffect(() => {
     const player = audioRef.current;
@@ -262,6 +305,26 @@ export default function App() {
         {step === 1 && (
           <>
             <p>사진을 끌어 순서를 바꾸고, 사진마다 움직임과 강도를 고르세요.</p>
+            <div className="budget">
+              <div>AI 컷 {cost.ai_count || 0}개</div>
+              <div>예상 비용 {Number(cost.estimated_krw || 0).toLocaleString("ko-KR")}원</div>
+              <label>예산 상한선(원)</label>
+              <input
+                type="number"
+                min="0"
+                value={budget}
+                onChange={async (e) => {
+                  const next = Number(e.target.value || 0);
+                  setBudget(next);
+                  try {
+                    await saveBoard(cards, { budget_krw: next });
+                  } catch (err) {
+                    setError(String(err.message || err));
+                  }
+                }}
+              />
+              {overBudget && <p className="error">예상 비용이 예산 상한을 넘었습니다. 예산을 올리거나 AI 컷을 줄여 주세요.</p>}
+            </div>
             <div className="cards">
               {cards.map((card, index) => (
                 <div
@@ -298,7 +361,7 @@ export default function App() {
               <button className="ghost" onClick={() => setStep(0)}>
                 이전
               </button>
-              <button onClick={goPreview} disabled={busy}>
+              <button onClick={goPreview} disabled={busy || overBudget}>
                 다음: 미리보기
               </button>
             </div>
@@ -334,14 +397,14 @@ export default function App() {
               <button className="ghost" onClick={() => setStep(1)}>
                 이전
               </button>
-              <button onClick={startRender} disabled={busy}>
+              <button onClick={startRender} disabled={busy || overBudget}>
                 다음: 영상 만들기
               </button>
             </div>
           </>
         )}
 
-        {step === 3 && (
+        {step === 3 && job?.status !== "review" && (
           <>
             <p>{job?.message || "작업을 시작합니다."}</p>
             <div className="progress">
@@ -351,6 +414,36 @@ export default function App() {
             <div className="row">
               <button className="danger" onClick={cancelJob}>
                 작업 취소
+              </button>
+            </div>
+          </>
+        )}
+
+        {step === 3 && job?.status === "review" && (
+          <>
+            <p>AI 컷을 확인하세요. 마음에 안 들면 다시 만들거나 2.5D로 바꿀 수 있습니다.</p>
+            {(review?.clips || []).map((clip) => (
+              <div className="card review" key={clip.file}>
+                <video src={clip.url} controls />
+                <div>
+                  <strong>
+                    {Number(clip.index) + 1}번째 컷 · {clip.fallback ? "2.5D로 바꿈" : clip.mode === "25d" ? "2.5D로 교체함" : "AI 생성"}
+                  </strong>
+                  {clip.fallback_reason && <p className="note">{clip.fallback_reason} 그래서 2.5D로 바꿨습니다.</p>}
+                  <div className="row">
+                    <button onClick={() => reviewAction("regenerate", clip.index)} disabled={busy}>
+                      AI 다시 생성
+                    </button>
+                    <button className="ghost" onClick={() => reviewAction("replace25d", clip.index)} disabled={busy}>
+                      2.5D로 교체
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+            <div className="row">
+              <button onClick={() => reviewAction("finish")} disabled={busy}>
+                검수 마치고 영상 합치기
               </button>
             </div>
           </>
