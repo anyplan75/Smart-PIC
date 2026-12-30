@@ -21,7 +21,7 @@ import numpy as np
 import soundfile as sf
 from PIL import Image, ImageDraw, ImageFont
 
-from modules.presets import get_preset, output_size
+from modules.presets import final_canvas, get_preset, output_size, project_aspect
 from server.project_store import ROOT_DIR, find_audio, load_project_json, save_project_json
 
 FPS = 24
@@ -90,7 +90,8 @@ def pass1_grade_clips(project_dir: Path, preset_name: str | None = None) -> dict
     data = load_project_json(project_dir)
     video = dict(data.get("video") or {})
     preset = get_preset(preset_name or video.get("preset"))
-    width, height = output_size(str(preset.get("aspect") or "16:9"))
+    aspect = project_aspect(data, preset)
+    width, height = output_size(aspect)
     lut_path = Path(preset["lut_path"])
     if not lut_path.is_file():
         raise FileNotFoundError(f"LUT 파일이 없습니다: {lut_path}")
@@ -268,13 +269,14 @@ def _apply_titles_and_letterbox(
     outro_start = max(0.0, duration - min(3.0, max(1.2, duration * 0.12)))
     filters = []
     # 입력이 3개: 영상, 제목 그림, 자막 그림
+    canvas_w, canvas_h = final_canvas(aspect)
     if aspect == "21:9":
         # 영화처럼 위아래 검은 여백을 넣어 16:9 화면 안에 21:9를 둡니다.
-        base = "[0:v]pad=1920:1080:0:(oh-ih)/2:black[base]"
-        canvas_h = 1080
+        base = f"[0:v]pad={canvas_w}:{canvas_h}:0:(oh-ih)/2:black[base]"
+    elif aspect == "9:16":
+        base = f"[0:v]scale={canvas_w}:{canvas_h}[base]"
     else:
-        base = "[0:v]scale=1920:1080[base]"
-        canvas_h = 1080
+        base = f"[0:v]scale={canvas_w}:{canvas_h}[base]"
     filters.append(base)
     filters.append(
         f"[base][1:v]overlay=0:0:enable='between(t,0,{intro_end:.3f})'[titled]"
@@ -433,7 +435,8 @@ def pass2_assemble(project_dir: Path, preset_name: str | None = None) -> dict[st
     data = load_project_json(project_dir)
     video = dict(data.get("video") or {})
     preset = get_preset(preset_name or video.get("preset"))
-    aspect = str(preset.get("aspect") or "16:9")
+    aspect = project_aspect(data, preset)
+    canvas_w, canvas_h = final_canvas(aspect)
     xfade = float(video.get("xfade_sec") or preset.get("xfade_sec") or 0.6)
     transition = str(video.get("transition") or preset.get("transition") or "fade")
 
@@ -451,12 +454,14 @@ def pass2_assemble(project_dir: Path, preset_name: str | None = None) -> dict[st
 
     assembled_duration = _xfade_assemble(graded_files, assembled, transition, xfade)
 
-    # 제목 그림은 최종 화면 크기(여백 포함 1920x1080)에 맞춥니다.
+    # 제목 그림은 최종 화면 크기에 맞춥니다. 21:9는 여백을 포함한 1920x1080입니다.
     title_png = output_dir / "title.png"
     outro_png = output_dir / "outro.png"
-    title_text = str(data.get("name") or "SmartPIC")
-    _make_title_png(title_png, title_text, 1920, 1080, 0.18)
-    _make_title_png(outro_png, "Smart-PIC", 1920, 1080, 0.82)
+    story = data.get("storyboard") or {}
+    title_text = str(story.get("intro_title") or data.get("name") or "SmartPIC")
+    outro_text = str(story.get("outro_text") or "Smart-PIC")
+    _make_title_png(title_png, title_text, canvas_w, canvas_h, 0.18)
+    _make_title_png(outro_png, outro_text, canvas_w, canvas_h, 0.82)
     _apply_titles_and_letterbox(assembled, titled, title_png, outro_png, aspect, assembled_duration)
 
     music_duration = float((data.get("audio") or {}).get("duration_sec") or assembled_duration)

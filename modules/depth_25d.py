@@ -23,8 +23,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from modules.motion_2d import FPS, ease_in_out
-from modules.presets import get_preset, output_size
+from modules.motion_2d import FPS, ease_in_out, intensity_scale
+from modules.presets import get_preset, output_size, project_aspect
 from server.project_store import ROOT_DIR, load_project_json, save_project_json
 
 # 모델 가중치는 git 에 넣지 않고 이 캐시 폴더에만 둡니다.
@@ -287,6 +287,7 @@ def render_25d_clip(
     estimator: DepthEstimator,
     inpaint_mode: str,
     virtual_focus: bool,
+    intensity: str = "보통",
 ) -> dict[str, Any]:
     """사진 한 장으로 2.5D 컷을 만들고, 끝나면 메모리를 비웁니다."""
     with Image.open(photo_path) as pil:
@@ -357,7 +358,7 @@ def render_25d_clip(
             t = i / float(frame_count - 1)
             eased = float(ease_in_out(t))
             # 앞쪽은 더 많이, 뒤쪽은 조금 움직입니다.
-            travel = (eased - 0.5) * 2.0
+            travel = (eased - 0.5) * 2.0 * intensity_scale(intensity)
             bg = _shift_image(background, dx=travel * 8.0, dy=travel * 2.0)
             fg = _shift_image(canvas, dx=travel * 22.0, dy=travel * 5.0)
             mask = _shift_image(fg_mask, dx=travel * 22.0, dy=travel * 5.0)
@@ -389,6 +390,7 @@ def render_25d_clip(
         "inpaint": used_inpaint,
         "inpaint_note": inpaint_note,
         "virtual_focus": bool(virtual_focus),
+        "intensity": intensity or "보통",
         "reused": False,
     }
     # 사진 한 장이 끝날 때마다 메모리를 비웁니다.
@@ -446,7 +448,8 @@ def render_project_clips_25d(
         return data
 
     preset = get_preset(preset_name or (data.get("video") or {}).get("preset"))
-    width, height = output_size(str(preset.get("aspect") or "16:9"))
+    aspect = project_aspect(data, preset)
+    width, height = output_size(aspect)
     xfade = float(preset.get("xfade_sec") or 0.6)
     size, size_note = choose_depth_model(depth_model)
     lama_ok, lama_note = lama_status()
@@ -535,7 +538,7 @@ def render_project_clips_25d(
     video["preset"] = preset["name"]
     video["fit_mode"] = fit_mode
     video["cut_mode"] = "25d"
-    video["aspect"] = preset.get("aspect")
+    video["aspect"] = aspect
     video["width"] = width
     video["height"] = height
     video["fps"] = FPS

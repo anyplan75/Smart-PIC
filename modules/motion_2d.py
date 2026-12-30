@@ -27,7 +27,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from modules.presets import get_preset, output_size
+from modules.presets import get_preset, output_size, project_aspect
 from server.project_store import load_project_json, save_project_json
 
 FPS = 24
@@ -132,16 +132,24 @@ def _render_blur_pillar_frame(
     return canvas
 
 
-def _motion_params(kind: str, eased: float) -> tuple[float, float]:
+def intensity_scale(intensity: str | None) -> float:
+    """미세는 절반, 보통은 기본 움직임입니다."""
+    if str(intensity or "").strip() in {"미세", "subtle", "low"}:
+        return 0.5
+    return 1.0
+
+
+def _motion_params(kind: str, eased: float, intensity: str | None = None) -> tuple[float, float]:
     """움직임 종류와 진행도(0~1)로 zoom, pan_x 를 정합니다."""
+    scale = intensity_scale(intensity)
     if kind == "zoom_in":
-        return 1.00 + 0.12 * eased, 0.0
+        return 1.00 + 0.12 * scale * eased, 0.0
     if kind == "zoom_out":
-        return 1.12 - 0.12 * eased, 0.0
+        return 1.00 + 0.12 * scale - 0.12 * scale * eased, 0.0
     if kind == "ken_left":
-        return 1.08, 0.06 - 0.12 * eased
+        return 1.00 + 0.08 * scale, (0.06 - 0.12 * eased) * scale
     # ken_right
-    return 1.08, -0.06 + 0.12 * eased
+    return 1.00 + 0.08 * scale, (-0.06 + 0.12 * eased) * scale
 
 
 def _encode_frames(frames: list[np.ndarray], out_path: Path, width: int, height: int) -> None:
@@ -194,6 +202,7 @@ def render_clip(
     width: int,
     height: int,
     fit_mode: str,
+    intensity: str = "보통",
 ) -> dict[str, Any]:
     """사진 한 장을 움직이는 영상 조각으로 만듭니다."""
     image = _load_bgr(photo_path)
@@ -205,7 +214,7 @@ def render_clip(
     for i in range(frame_count):
         t = i / float(frame_count - 1)
         eased = float(ease_in_out(t))
-        zoom, pan_x = _motion_params(motion, eased)
+        zoom, pan_x = _motion_params(motion, eased, intensity)
         if use_pillar:
             frame = _render_blur_pillar_frame(image, width, height, focus_x, focus_y, zoom, pan_x)
         else:
@@ -219,6 +228,7 @@ def render_clip(
         "motion": motion,
         "fit_mode": "blur_pillar" if use_pillar else "crop",
         "portrait": portrait,
+        "intensity": intensity or "보통",
     }
 
 
@@ -242,7 +252,8 @@ def render_project_clips(
         return data
 
     preset = get_preset(preset_name or (data.get("video") or {}).get("preset"))
-    width, height = output_size(str(preset.get("aspect") or "16:9"))
+    aspect = project_aspect(data, preset)
+    width, height = output_size(aspect)
     xfade = float(preset.get("xfade_sec") or 0.6)
     fit_mode = fit_mode if fit_mode in {"crop", "blur_pillar"} else "crop"
 
@@ -306,7 +317,7 @@ def render_project_clips(
     video["preset"] = preset["name"]
     video["fit_mode"] = fit_mode
     video["cut_mode"] = "2d"
-    video["aspect"] = preset.get("aspect")
+    video["aspect"] = aspect
     video["width"] = width
     video["height"] = height
     video["fps"] = FPS
