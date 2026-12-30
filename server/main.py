@@ -59,7 +59,7 @@ from modules.audio_analyzer import analyze_project
 from modules.fcpxml_exporter import export_fcpxml
 from modules.presets import list_preset_names, load_presets
 from modules.preprocessor import preprocess_project
-from server.jobs import job_snapshot, request_cancel, start_job, start_prepare, start_review_action
+from server.jobs import job_snapshot, request_cancel, start_cut_job, start_job, start_prepare, start_review_action
 from server.review import review_payload
 from server.pipeline import (
     run_analyze,
@@ -515,6 +515,47 @@ def api_prepare(project_id: str) -> dict[str, Any]:
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return start_prepare(project_id, project_dir)
+
+
+@app.post("/projects/{project_id}/cuts")
+async def api_cuts(project_id: str, request: Request) -> dict[str, Any]:
+    """사진마다 촬영 컷 영상을 하나씩 만듭니다. 이어 붙이지 않습니다."""
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    indexes = None
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if isinstance(payload, dict) and payload.get("indexes") is not None:
+        indexes = [int(item) for item in list(payload.get("indexes") or [])]
+    return start_cut_job(project_id, project_dir, indexes)
+
+
+@app.get("/projects/{project_id}/cuts")
+def api_cut_list(project_id: str) -> dict[str, Any]:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    data = load_project_json(project_dir)
+    files = list((data.get("video") or {}).get("cut_files") or [])
+    return {"project_id": project_id, "cuts": files}
+
+
+@app.get("/projects/{project_id}/cuts/{filename}")
+def api_cut_file(project_id: str, filename: str) -> FileResponse:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    name = Path(filename).name
+    path = project_dir / "output" / "cuts" / name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="촬영 컷 영상이 없습니다.")
+    return FileResponse(path, media_type="video/mp4", filename=name)
 
 
 @app.post("/projects/{project_id}/render")

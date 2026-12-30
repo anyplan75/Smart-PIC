@@ -5,6 +5,7 @@ AI 컷이 있으면 최종 합치기 전에 검수 단계에서 멈춥니다.
 
 from __future__ import annotations
 
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -343,6 +344,185 @@ def start_job(project_id: str, project_dir: Path) -> dict[str, Any]:
             "cancelled": False,
         }
     thread = threading.Thread(target=_run_job, args=(project_id, project_dir), daemon=True)
+    thread.start()
+    return job_snapshot(project_id)
+
+
+def _cut_indexes(project_dir: Path, indexes: list[int] | None) -> list[int]:
+    data = load_project_json(project_dir)
+    cards = list((data.get("storyboard") or {}).get("cards") or [])
+    photos = list(data.get("photos") or [])
+    total = len(cards) or len(photos)
+    if not indexes:
+        return list(range(total))
+    chosen: list[int] = []
+    for item in indexes:
+        index = int(item)
+        if 0 <= index < total and index not in chosen:
+            chosen.append(index)
+    return chosen
+
+
+def _export_cut_files(project_dir: Path, indexes: list[int]) -> list[dict[str, Any]]:
+    """색보정까지 끝난 컷을 장마다 따로 복사합니다. 한 파일로 합치지 않습니다."""
+    data = load_project_json(project_dir)
+    cards = list((data.get("storyboard") or {}).get("cards") or [])
+    motion_list = list((data.get("video") or {}).get("motion_clips") or [])
+    motion = {}
+    by_photo = {}
+    for i, item in enumerate(motion_list):
+        key = int(item.get("index") if item.get("index") is not None else i)
+        motion[key] = item
+        photo_name = str(item.get("photo") or "")
+        if photo_name:
+            by_photo[photo_name] = item
+    cuts_dir = project_dir / "output" / "cuts"
+    cuts_dir.mkdir(parents=True, exist_ok=True)
+    exported: list[dict[str, Any]] = []
+    previous = {
+        str(item.get("file")): item
+        for item in ((data.get("video") or {}).get("cut_files") or [])
+    }
+    kept = dict(previous)
+    for index in indexes:
+        photo_guess = str((cards[index] if index < len(cards) else {}).get("photo") or "")
+        clip = motion.get(index) or by_photo.get(photo_guess) or {}
+        source_name = str(clip.get("file") or f"clip_{index:03d}.mp4")
+        graded = project_dir / "clips" / "graded" / source_name
+        raw = project_dir / "clips" / source_name
+        source = graded if graded.is_file() else raw
+        if not source.is_file():
+            continue
+        photo = str((cards[index] if index < len(cards) else {}).get("photo") or clip.get("photo") or f"photo_{index + 1}")
+        stem = Path(photo).stem
+        dest_name = f"{index + 1:03d}_{stem}.mp4"
+        dest = cuts_dir / dest_name
+        shutil.copy2(source, dest)
+        item = {
+            "index": index,
+            "photo": photo,
+            "file": dest_name,
+            "path": f"output/cuts/{dest_name}",
+            "url": f"/projects/{project_dir.name}/cuts/{dest_name}",
+            "duration": clip.get("duration"),
+            "camera": clip.get("camera"),
+            "mode": clip.get("mode"),
+        }
+        kept[dest_name] = item
+        exported.append(item)
+    files = [kept[name] for name in sorted(kept)]
+    video = dict(data.get("video") or {})
+    video["cut_files"] = files
+    data["video"] = video
+    data["status"] = "cuts"
+    save_project_json(project_dir, data)
+    return files
+
+
+def _run_cut_job(project_id: str, project_dir: Path, indexes: list[int] | None) -> None:
+    """사진마다 촬영 컷 영상 하나씩만 만듭니다. 이어 붙이지 않습니다."""
+    try:
+        _update(project_id, status="running", cancel=False, error="", percent=1, message="사진을 분석합니다")
+        if _cancelled(project_id):
+            raise JobCancelled()
+        try:
+            preprocess_project(
+                project_dir,
+                progress=lambda cur, total, msg: _progress(project_id, "preprocess", cur, total, msg),
+                cancelled=lambda: _cancelled(project_id),
+            )
+        except RuntimeError as exc:
+            if str(exc) == "cancelled" or _cancelled(project_id):
+                raise JobCancelled() from exc
+            raise
+        restore_storyboard_order(project_dir)
+        analyze_project(project_dir)
+        data = load_project_json(project_dir)
+        story = dict(data.get("storyboard") or {})
+        photos = list(data.get("photos") or [])
+        cards = list(story.get("cards") or [])
+        if not cards:
+            cards = default_cards(photos, auto_camera=True)
+        data = save_storyboard(
+            project_dir,
+            {
+                "preset": story.get("preset") or "따뜻한 필름",
+                "aspect": story.get("aspect") or "16:9",
+                "cards": cards,
+                "cinematic_auto": True,
+                "lock_durations": True,
+            },
+        )
+        data = apply_card_durations(data)
+        save_project_json(project_dir, data)
+        chosen = _cut_indexes(project_dir, indexes)
+        if not chosen:
+            raise RuntimeError("만들 사진이 없습니다.")
+        data = load_project_json(project_dir)
+        story = data.get("storyboard") or {}
+        total = len(chosen)
+        for step, index in enumerate(chosen, start=1):
+            if _cancelled(project_id):
+                raise JobCancelled()
+            _progress(project_id, "motion", step - 1, total, f"{step} / {total}장 촬영 컷을 만듭니다")
+            render_storyboard_clips(
+                project_dir,
+                preset_name=story.get("preset"),
+                fit_mode=str(story.get("fit") or "crop"),
+                reuse=True,
+                only_index=index,
+                separate_cuts=True,
+                progress=lambda stage, cur, tot, msg: _progress(project_id, stage, cur, tot, msg),
+                cancelled=lambda: _cancelled(project_id),
+            )
+        if _cancelled(project_id):
+            raise JobCancelled()
+        _progress(project_id, "grade", 0, 1, "컷마다 색을 맞춥니다")
+        pass1_grade_clips(project_dir, preset_name=story.get("preset"))
+        _progress(project_id, "grade", 1, 1, "색보정이 끝났습니다")
+        files = _export_cut_files(project_dir, chosen)
+        data = load_project_json(project_dir)
+        _update(
+            project_id,
+            status="done",
+            percent=100,
+            stage="done",
+            message="사진마다 촬영 컷이 만들어졌습니다.",
+            cut_files=files,
+            project=data,
+        )
+    except JobCancelled:
+        data = load_project_json(project_dir)
+        data["status"] = "cancelled"
+        notes = list(data.get("notes") or [])
+        notes.append("사용자가 촬영 컷 만들기를 취소했습니다.")
+        data["notes"] = notes
+        save_project_json(project_dir, data)
+        _update(project_id, status="cancelled", message="작업을 취소했습니다.", cancelled=True)
+    except Exception as exc:
+        _update(
+            project_id,
+            status="error",
+            message=f"작업 중 문제가 생겼습니다: {exc}",
+            error=str(exc),
+        )
+
+
+def start_cut_job(project_id: str, project_dir: Path, indexes: list[int] | None = None) -> dict[str, Any]:
+    with _LOCK:
+        current = _JOBS.get(project_id) or {}
+        if current.get("status") == "running":
+            return job_snapshot(project_id)
+        _JOBS[project_id] = {
+            "project_id": project_id,
+            "status": "running",
+            "stage": "queued",
+            "percent": 0,
+            "message": "촬영 컷 만들기를 시작합니다",
+            "cancel": False,
+            "cancelled": False,
+        }
+    thread = threading.Thread(target=_run_cut_job, args=(project_id, project_dir, indexes), daemon=True)
     thread.start()
     return job_snapshot(project_id)
 

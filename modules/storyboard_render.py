@@ -55,6 +55,7 @@ def render_storyboard_clips(
     cancelled: CancelFn | None = None,
     only_index: int | None = None,
     force_mode: str | None = None,
+    separate_cuts: bool = False,
 ) -> dict[str, Any]:
     """사진 카드 설정대로 clips/ 조각을 만듭니다."""
     project_dir = Path(project_dir)
@@ -112,8 +113,11 @@ def render_storyboard_clips(
             if cancelled and cancelled():
                 raise JobCancelled()
             if only_index is not None and index != only_index:
-                if index < len(existing):
-                    rendered.append(dict(existing[index]))
+                for item in existing:
+                    item_index = int(item.get("index") if item.get("index") is not None else -1)
+                    if item_index == index:
+                        rendered.append(dict(item))
+                        break
                 continue
             photo_name = str(cut.get("photo"))
             photo_info = photos.get(photo_name) or {}
@@ -138,7 +142,8 @@ def render_storyboard_clips(
                 )
             )
             duration = float(cut.get("duration") or card.get("duration") or 3.0)
-            if index < len(cuts) - 1:
+            # 한 장 컷은 이어 붙이지 않으므로 전환용 여분 길이를 더하지 않습니다.
+            if (not separate_cuts) and index < len(cuts) - 1:
                 duration += xfade
             out_name = f"clip_{index:03d}.mp4"
             clip_path = clips_dir / out_name
@@ -250,6 +255,16 @@ def render_storyboard_clips(
     finally:
         if estimator is not None:
             estimator.close()
+
+    if only_index is not None:
+        merged = {}
+        for i, item in enumerate(existing):
+            key = int(item.get("index") if item.get("index") is not None else i)
+            merged[key] = dict(item)
+        for item in rendered:
+            key = int(item.get("index") if item.get("index") is not None else 0)
+            merged[key] = dict(item)
+        rendered = [merged[key] for key in sorted(merged)]
 
     video = dict(data.get("video") or {})
     video["preset"] = preset["name"]
