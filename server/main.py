@@ -21,6 +21,8 @@ Smart-PIC FastAPI 서버.
   POST /ui/open-folder
   GET  /ui/cut-save
   POST /ui/cut-save
+  GET  /ui/gemini-key
+  POST /ui/gemini-key
   POST /projects/{id}/storyboard
   GET  /projects/{id}/preview
   POST /projects/{id}/render
@@ -57,7 +59,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 
 from modules.ai_bridge import ai_status, estimate_storyboard_cost
-from modules.config import load_gemini_key
+from modules.config import gemini_key_status, load_gemini_key, save_app_gemini_key
 from modules.audio_analyzer import analyze_project
 from modules.fcpxml_exporter import export_fcpxml
 from modules.presets import list_preset_names, load_presets
@@ -99,7 +101,7 @@ from server.storyboard import default_cards, save_storyboard
 # 비밀 값이 있으면 secrets/.env 또는 루트 .env 에서만 읽습니다. 코드에는 넣지 않습니다.
 load_dotenv(ROOT_DIR / "secrets" / ".env")
 load_dotenv(ROOT_DIR / ".env")
-# 제미나이 열쇠는 ~/Dev/.pass 에서만 읽고, 화면에는 보내지 않습니다.
+# 제미나이 열쇠는 .pass를 먼저 읽고, 없으면 앱 설정 키를 씁니다. 화면에는 보내지 않습니다.
 load_gemini_key()
 
 
@@ -688,9 +690,35 @@ def api_final(project_id: str) -> FileResponse:
     return FileResponse(path, media_type="video/mp4", filename="final.mp4")
 
 
+@app.get("/ui/gemini-key")
+def api_gemini_key_status(request: Request) -> dict[str, Any]:
+    """제미나이 키가 있는지만 알려 줍니다. 키 값은 넣지 않습니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 제미나이 키 설정을 볼 수 있습니다.")
+    load_gemini_key()
+    return gemini_key_status()
+
+
+@app.post("/ui/gemini-key")
+def api_gemini_key_save(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """설정에서 넣은 제미나이 키를 비밀 파일에 저장합니다. 키 값은 응답에 넣지 않습니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 제미나이 키를 넣을 수 있습니다.")
+    try:
+        save_app_gemini_key(str(payload.get("key") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="제미나이 키를 저장하지 못했습니다.") from exc
+    return gemini_key_status()
+
+
 @app.get("/ai/status")
 def api_ai_status() -> dict[str, Any]:
     """열쇠 값은 빼고, AI 연결이 준비됐는지만 알려 줍니다."""
+    load_gemini_key()
     return ai_status()
 
 

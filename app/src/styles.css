@@ -64,7 +64,7 @@ button, input, select {
   padding: 20px;
 }
 label { display: block; margin: 14px 0 6px; color: var(--muted); font-size: 13px; }
-input[type="text"], input[type="number"], select {
+input[type="text"], input[type="number"], input[type="password"], select {
   width: 100%;
   padding: 10px 12px;
   border-radius: 0;

@@ -105,6 +105,9 @@ export default function App() {
   const [saveNeedPermission, setSaveNeedPermission] = useState(false);
   const [budgetKrw, setBudgetKrw] = useState(3000);
   const [aiStatus, setAiStatus] = useState(null);
+  const [geminiKeyInput, setGeminiKeyInput] = useState("");
+  const [geminiKeyNote, setGeminiKeyNote] = useState("");
+  const [geminiKeySaved, setGeminiKeySaved] = useState(false);
   const preparing = useRef(false);
 
   const serverCards = project?.storyboard?.cards || [];
@@ -302,6 +305,40 @@ export default function App() {
     await apiFetch(`/projects/${projectId}/cancel`, { method: "POST" });
   }
 
+  async function loadGeminiKeyStatus() {
+    const response = await apiFetch("/ui/gemini-key");
+    if (!response.ok) throw new Error(await readError(response));
+    const data = await response.json();
+    setGeminiKeyNote(data.note || "");
+    setGeminiKeySaved(Boolean(data.saved));
+    return data;
+  }
+
+  async function saveGeminiKey() {
+    setError("");
+    const key = geminiKeyInput.trim();
+    if (!key) {
+      setError("제미나이 키를 넣어 주세요.");
+      return;
+    }
+    try {
+      const response = await apiFetch("/ui/gemini-key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key }),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      const data = await response.json();
+      setGeminiKeyInput("");
+      setGeminiKeyNote(data.note || "제미나이 키를 저장했습니다.");
+      setGeminiKeySaved(Boolean(data.saved));
+      const status = await apiFetch("/ai/status");
+      if (status.ok) setAiStatus(await status.json());
+    } catch (err) {
+      setError(String(err.message || err));
+    }
+  }
+
   async function loadSaveDir() {
     const response = await apiFetch("/ui/cut-save");
     if (!response.ok) throw new Error(await readError(response));
@@ -386,6 +423,7 @@ export default function App() {
     }
     const id = fromQuery || stored;
     loadSaveDir().catch((err) => setError(String(err.message || err)));
+    loadGeminiKeyStatus().catch((err) => setError(String(err.message || err)));
     apiFetch("/ai/status")
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
@@ -650,6 +688,21 @@ export default function App() {
                   {item}
                 </button>
               ))}
+            </div>
+            <label>제미나이 키</label>
+            <div className="save-folder">
+              <p className="note">{geminiKeyNote || "키 값은 저장한 뒤 다시 보여 주지 않습니다."}</p>
+              {geminiKeySaved && <p className="meta">앱에 키가 저장되어 있습니다.</p>}
+              <input
+                type="password"
+                autoComplete="off"
+                value={geminiKeyInput}
+                onChange={(e) => setGeminiKeyInput(e.target.value)}
+                placeholder="제미나이 키를 넣어 주세요"
+              />
+              <div className="row tight">
+                <button type="button" className="ghost" onClick={saveGeminiKey}>키 저장</button>
+              </div>
             </div>
             <label>저장 폴더</label>
             <div className="save-folder">

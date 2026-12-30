@@ -5,7 +5,8 @@
 나중에 Kling, Veo 같은 다른 서비스를 같은 자리에 붙일 수 있습니다.
 지금은 Runway 한 곳만 실제로 구현합니다.
 
-열쇠는 코드에 넣지 않습니다. 제미나이·Veo 열쇠는 ~/Dev/.pass 에서만 읽고,
+열쇠는 코드에 넣지 않습니다. 제미나이·Veo 열쇠는 ~/Dev/.pass 를 먼저 읽고,
+없으면 앱 설정의 secrets/gemini.secret 을 씁니다.
 Runway 열쇠는 secrets/.env 또는 루트 .env 의 RUNWAY_API_KEY 만 읽습니다.
 열쇠가 없으면 호출하지 않습니다.
 검증용으로는 FakeVideoGenerator 만 씁니다. 돈이 나가는 호출을 하지 않습니다.

@@ -28,7 +28,7 @@ cd app && npm install && npm run dev
 .venv/bin/python scripts/verify_ai.py
 ```
 
-제미나이 열쇠는 이 맥의 `~/Dev/.pass`에서만 읽습니다. Runway를 쓸 때만 `secrets/.env`의 `RUNWAY_API_KEY`를 둡니다. 유료 Veo 호출은 기본으로 꺼져 있습니다.
+제미나이 열쇠는 `~/Dev/.pass`를 먼저 읽고, 그 파일이 없거나 제미나이 키가 없으면 맥 앱 설정에 넣은 키(`secrets/gemini.secret`)를 씁니다. 키 값은 코드·화면·로그에 넣지 않습니다. Runway를 쓸 때만 `secrets/.env`의 `RUNWAY_API_KEY`를 둡니다. 유료 Veo 호출은 기본으로 꺼져 있습니다.
 
 화면 개발은 서버를 켠 뒤 `http://127.0.0.1:5173`을 엽니다.
 
