@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { apiUrl, defaultApiBase, getApiBase, isNativeApp, setApiBase } from "./api.js";
 
 const STEPS = ["1 입력", "2 스토리보드", "3 미리보기", "4 만들기", "5 완성"];
 const PRESETS = ["따뜻한 필름", "웅장한 회고", "차분한 다큐"];
@@ -32,6 +33,7 @@ export default function App() {
   const [budget, setBudget] = useState(3000);
   const [review, setReview] = useState(null);
   const [watchId, setWatchId] = useState(0);
+  const [serverUrl, setServerUrl] = useState(getApiBase() || defaultApiBase() || "http://127.0.0.1:8765");
   const dragIndex = useRef(null);
   const audioRef = useRef(null);
   const [playIndex, setPlayIndex] = useState(0);
@@ -58,13 +60,14 @@ export default function App() {
     }
     setBusy(true);
     try {
+      if (isNativeApp()) setApiBase(serverUrl);
       const body = new FormData();
       body.append("name", name);
       body.append("preset", preset);
       body.append("aspect", aspect);
       photos.forEach((file) => body.append("photos", file));
       body.append("audio", audio);
-      const response = await fetch("/ui/projects", { method: "POST", body });
+      const response = await fetch(apiUrl("/ui/projects"), { method: "POST", body });
       if (!response.ok) throw new Error(await readError(response));
       const data = await response.json();
       setProjectId(data.project_id);
@@ -82,7 +85,7 @@ export default function App() {
   }
 
   async function saveBoard(nextCards = cards, extra = {}) {
-    const response = await fetch(`/projects/${projectId}/storyboard`, {
+    const response = await fetch(apiUrl(`/projects/${projectId}/storyboard`), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -137,7 +140,7 @@ export default function App() {
     setBusy(true);
     try {
       await saveBoard();
-      const response = await fetch(`/projects/${projectId}/preview`);
+      const response = await fetch(apiUrl(`/projects/${projectId}/preview`));
       if (!response.ok) throw new Error(await readError(response));
       setPreview(await response.json());
       setPlayIndex(0);
@@ -158,7 +161,7 @@ export default function App() {
     setBusy(true);
     try {
       await saveBoard(cards, { intro_title: intro, outro_text: outro });
-      const response = await fetch(`/projects/${projectId}/render`, { method: "POST" });
+      const response = await fetch(apiUrl(`/projects/${projectId}/render`), { method: "POST" });
       if (!response.ok) throw new Error(await readError(response));
       setJob(await response.json());
       setReview(null);
@@ -172,11 +175,11 @@ export default function App() {
   }
 
   async function cancelJob() {
-    await fetch(`/projects/${projectId}/cancel`, { method: "POST" });
+    await fetch(apiUrl(`/projects/${projectId}/cancel`), { method: "POST" });
   }
 
   async function loadReview() {
-    const response = await fetch(`/projects/${projectId}/review`);
+    const response = await fetch(apiUrl(`/projects/${projectId}/review`));
     if (response.ok) setReview(await response.json());
   }
 
@@ -184,7 +187,7 @@ export default function App() {
     setError("");
     setBusy(true);
     try {
-      const response = await fetch(`/projects/${projectId}/review`, {
+      const response = await fetch(apiUrl(`/projects/${projectId}/review`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action, clip_index: clipIndex }),
@@ -202,7 +205,7 @@ export default function App() {
 
   useEffect(() => {
     if (step !== 3 || !projectId) return undefined;
-    const source = new EventSource(`/projects/${projectId}/events`);
+    const source = new EventSource(apiUrl(`/projects/${projectId}/events`));
     source.onmessage = (event) => {
       const data = JSON.parse(event.data);
       setJob(data);
@@ -248,7 +251,7 @@ export default function App() {
       .join(" ");
   }, [preview]);
 
-  const photoUrl = preview?.photos?.[playIndex]?.url;
+  const photoUrl = preview?.photos?.[playIndex]?.url ? apiUrl(preview.photos[playIndex].url) : "";
   const colors = ["#e0a15a", "#8fbf7a", "#7aa2d3", "#d38b7a", "#c9a0dc"];
 
   return (
@@ -265,6 +268,19 @@ export default function App() {
       <div className="panel">
         {step === 0 && (
           <>
+            {isNativeApp() && (
+              <>
+                <label>맥 서버 주소</label>
+                <input
+                  type="text"
+                  value={serverUrl}
+                  onChange={(e) => setServerUrl(e.target.value)}
+                  onBlur={() => setApiBase(serverUrl)}
+                  placeholder="http://127.0.0.1:8765"
+                />
+                <p className="note">아이폰 앱은 영상 엔진이 들어 있지 않습니다. 맥에서 서버를 켠 뒤 그 주소를 적어 주세요. 시뮬레이터는 127.0.0.1을 쓸 수 있습니다.</p>
+              </>
+            )}
             <label>프로젝트 이름</label>
             <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="예: 봄나들이" />
             <label>사진 넣기</label>
@@ -335,7 +351,7 @@ export default function App() {
                   onDragOver={(event) => event.preventDefault()}
                   onDrop={(event) => onDropCard(index, event)}
                 >
-                  <img src={`/projects/${projectId}/media/preprocessed/${card.photo}`} alt="" />
+                  <img src={apiUrl(`/projects/${projectId}/media/preprocessed/${card.photo}`)} alt="" />
                   <div>
                     <strong>{index + 1}. {card.photo}</strong>
                     <label>움직임</label>
@@ -388,7 +404,7 @@ export default function App() {
                 </div>
               ))}
             </div>
-            <audio ref={audioRef} src={preview.audio_url} controls style={{ width: "100%", marginTop: 12 }} />
+            <audio ref={audioRef} src={apiUrl(preview.audio_url)} controls style={{ width: "100%", marginTop: 12 }} />
             <label>도입 제목</label>
             <input type="text" value={intro} onChange={(e) => setIntro(e.target.value)} />
             <label>마무리 문구</label>
@@ -424,7 +440,7 @@ export default function App() {
             <p>AI 컷을 확인하세요. 마음에 안 들면 다시 만들거나 2.5D로 바꿀 수 있습니다.</p>
             {(review?.clips || []).map((clip) => (
               <div className="card review" key={clip.file}>
-                <video src={clip.url} controls />
+                <video src={apiUrl(clip.url)} controls />
                 <div>
                   <strong>
                     {Number(clip.index) + 1}번째 컷 · {clip.fallback ? "2.5D로 바꿈" : clip.mode === "25d" ? "2.5D로 교체함" : "AI 생성"}
@@ -452,12 +468,12 @@ export default function App() {
         {step === 4 && (
           <>
             <p>완성된 영상을 확인하고 저장하세요.</p>
-            <video src={`/projects/${projectId}/final.mp4`} controls />
+            <video src={apiUrl(`/projects/${projectId}/final.mp4`)} controls />
             <div className="row">
-              <a href={`/projects/${projectId}/final.mp4`} download="final.mp4">
+              <a href={apiUrl(`/projects/${projectId}/final.mp4`)} download="final.mp4">
                 <button type="button">완성 영상 저장</button>
               </a>
-              <a href={`/projects/${projectId}/fcpxml`} download="timeline.fcpxml">
+              <a href={apiUrl(`/projects/${projectId}/fcpxml`)} download="timeline.fcpxml">
                 <button type="button" className="ghost">
                   FCPXML 저장
                 </button>

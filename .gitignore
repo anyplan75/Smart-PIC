@@ -26,6 +26,16 @@ cache/
 app/node_modules/
 app/dist/
 
+# iOS 빌드 결과. 프로젝트 파일은 올리고, 결과물만 뺍니다.
+app/ios/App/Pods/
+app/ios/App/App/public/
+app/ios/App/CapApp-SPM/symlinks/
+app/ios/DerivedData/
+app/ios/build/
+app/ios/**/xcuserdata/
+*.xcarchive
+*.ipa
+
 # 빌드·배포 산출물
 EXE/
 dist/
