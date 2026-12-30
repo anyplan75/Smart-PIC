@@ -132,11 +132,14 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 .preview-photo {
   width: 100%;
-  max-height: 360px;
-  object-fit: contain;
+  height: 100%;
+  max-height: none;
+  object-fit: cover;
   background: #000;
-  border-radius: 12px;
+  border-radius: 0;
 }
+.preview-photo.contain { object-fit: contain; background: transparent; }
+.preview-photo.cover { object-fit: cover; }
 .blocks { display: flex; height: 28px; border-radius: 8px; overflow: hidden; margin-top: 8px; }
 .blocks div { color: #1b140e; font-size: 11px; padding: 6px 4px; overflow: hidden; }
 .progress {
@@ -163,28 +166,97 @@ video { width: 100%; max-height: 480px; background: #000; border-radius: 12px; }
 .mode-card strong { color: var(--accent); font-size: 18px; }
 .mode-card span { color: var(--muted); font-weight: 400; }
 .preview-stage {
+  position: relative;
   overflow: hidden;
   border-radius: 12px;
   background: #000;
+  width: 100%;
+  margin: 0 auto;
 }
-.kenburns {
-  animation: kenburns 2.8s ease-in-out both;
+.preview-stage.aspect-16-9 { aspect-ratio: 16 / 9; max-height: 420px; }
+.preview-stage.aspect-21-9 { aspect-ratio: 21 / 9; max-height: 320px; }
+.preview-stage.aspect-9-16 { aspect-ratio: 9 / 16; max-width: 280px; max-height: 520px; }
+.preview-frame {
+  position: absolute;
+  inset: 0;
 }
-.kenburns.soft { animation-duration: 2.8s; animation-name: kenburns-soft; }
-@keyframes kenburns {
+.preview-bg {
+  position: absolute;
+  inset: -14%;
+  width: 128%;
+  height: 128%;
+  object-fit: cover;
+}
+.preview-title {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 16px;
+  text-align: center;
+  color: #fff;
+  font-size: 22px;
+  text-shadow: 0 2px 10px #000;
+}
+.preview-stage.trans-fade .preview-frame { animation: preview-fade 0.45s ease; }
+@keyframes preview-fade {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+.preview-photo.motion-zoom_in,
+.preview-photo.motion-zoom_out,
+.preview-photo.motion-ken_left,
+.preview-photo.motion-ken_right {
+  animation-duration: 3s;
+  animation-timing-function: ease-in-out;
+  animation-fill-mode: both;
+}
+.preview-photo.motion-zoom_in { animation-name: motion-zoom-in; }
+.preview-photo.motion-zoom_out { animation-name: motion-zoom-out; }
+.preview-photo.motion-ken_left { animation-name: motion-ken-left; }
+.preview-photo.motion-ken_right { animation-name: motion-ken-right; }
+.preview-photo.soft.motion-zoom_in { animation-name: motion-zoom-in-soft; }
+.preview-photo.soft.motion-zoom_out { animation-name: motion-zoom-out-soft; }
+.preview-photo.soft.motion-ken_left { animation-name: motion-ken-left-soft; }
+.preview-photo.soft.motion-ken_right { animation-name: motion-ken-right-soft; }
+@keyframes motion-zoom-in {
   from { transform: scale(1); }
   to { transform: scale(1.12); }
 }
-@keyframes kenburns-soft {
+@keyframes motion-zoom-in-soft {
   from { transform: scale(1); }
   to { transform: scale(1.05); }
+}
+@keyframes motion-zoom-out {
+  from { transform: scale(1.12); }
+  to { transform: scale(1); }
+}
+@keyframes motion-zoom-out-soft {
+  from { transform: scale(1.05); }
+  to { transform: scale(1); }
+}
+@keyframes motion-ken-left {
+  from { transform: scale(1.08) translateX(4%); }
+  to { transform: scale(1.08) translateX(-4%); }
+}
+@keyframes motion-ken-left-soft {
+  from { transform: scale(1.04) translateX(2%); }
+  to { transform: scale(1.04) translateX(-2%); }
+}
+@keyframes motion-ken-right {
+  from { transform: scale(1.08) translateX(-4%); }
+  to { transform: scale(1.08) translateX(4%); }
+}
+@keyframes motion-ken-right-soft {
+  from { transform: scale(1.04) translateX(-2%); }
+  to { transform: scale(1.04) translateX(2%); }
 }
 @media (min-width: 768px) {
   .app { padding-left: 36px; padding-right: 36px; }
   .cards { grid-template-columns: 1fr 1fr; }
   .card { grid-template-columns: 160px 1fr; }
   .card img { width: 160px; height: 100px; }
-  .preview-photo { max-height: 480px; }
+  .preview-stage.aspect-16-9 { max-height: 520px; }
+  .preview-stage.aspect-9-16 { max-width: 340px; max-height: 620px; }
   .mode-grid { grid-template-columns: 1fr 1fr; }
   video { max-height: 560px; }
 }
