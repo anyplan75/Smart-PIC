@@ -4,18 +4,19 @@ import { apiFetch, apiUrl } from "./api.js";
 const PRESETS = ["따뜻한 필름", "웅장한 회고", "차분한 다큐"];
 const ASPECTS = ["21:9", "16:9", "9:16"];
 const CAMERAS = [
-  { id: "dolly_in", family: "dolly", label: "돌리 인" },
-  { id: "dolly_out", family: "dolly", label: "돌리 아웃" },
-  { id: "truck_left", family: "truck", label: "트럭 왼쪽" },
-  { id: "truck_right", family: "truck", label: "트럭 오른쪽" },
-  { id: "pan", family: "pan", label: "팬" },
-  { id: "tilt", family: "tilt", label: "틸트" },
-  { id: "arc", family: "arc", label: "얕은 아크" },
-  { id: "crane_up", family: "crane", label: "크레인 업" },
-  { id: "crane_down", family: "crane", label: "크레인 다운" },
+  { id: "dolly_in", label: "돌리 인" },
+  { id: "dolly_out", label: "돌리 아웃" },
+  { id: "truck_left", label: "트럭 왼쪽" },
+  { id: "truck_right", label: "트럭 오른쪽" },
+  { id: "pan", label: "팬" },
+  { id: "tilt", label: "틸트" },
+  { id: "arc", label: "얕은 아크" },
+  { id: "crane_up", label: "크레인 업" },
+  { id: "crane_down", label: "크레인 다운" },
 ];
 const IMAGE_ACCEPT = ".jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp,image/jpeg,image/png,image/webp,image/tiff,image/bmp";
 const AUDIO_ACCEPT = ".mp3,.wav,.m4a,.aac,.flac,.ogg,.aiff,.aif,audio/mpeg,audio/mp3,audio/wav,audio/x-wav,audio/mp4,audio/aac,audio/flac,audio/ogg,audio/aiff";
+const STORE_KEY = "smartpic.mac.detail";
 
 function todayName() {
   const now = new Date();
@@ -50,12 +51,29 @@ function formatSeconds(value) {
   return `${minutes}분 ${seconds}초`;
 }
 
-function initialMode() {
+function readQuery() {
   try {
-    return new URLSearchParams(window.location.search).get("mode") === "detail" ? "detail" : "easy";
+    return new URLSearchParams(window.location.search);
   } catch {
-    return "easy";
+    return new URLSearchParams();
   }
+}
+
+function initialMode() {
+  return readQuery().get("mode") === "detail" ? "detail" : "easy";
+}
+
+function localCard(file, index) {
+  return {
+    photo: file.name,
+    preview: URL.createObjectURL(file),
+    mode: "2d",
+    camera: index % 2 === 0 ? "pan" : "tilt",
+    intensity: "보통",
+    duration: 3,
+    handheld: false,
+    local: true,
+  };
 }
 
 export default function App() {
@@ -76,11 +94,14 @@ export default function App() {
   const [phase, setPhase] = useState("form");
   const [watchId, setWatchId] = useState(0);
   const [review, setReview] = useState(null);
+  const [localCards, setLocalCards] = useState([]);
   const dragIndex = useRef(null);
   const audioProbe = useRef(null);
+  const preparing = useRef(false);
 
-  const cards = project?.storyboard?.cards || [];
-  const photoCount = photos.length;
+  const serverCards = project?.storyboard?.cards || [];
+  const cards = serverCards.length ? serverCards : localCards;
+  const photoCount = photos.length || cards.length;
   const estimated = audioSeconds > 0 ? audioSeconds : photoCount * 3;
 
   const progressText = useMemo(() => {
@@ -90,12 +111,41 @@ export default function App() {
     return "작업 중";
   }, [job]);
 
+  function rememberDetail(id) {
+    try {
+      sessionStorage.setItem(STORE_KEY, JSON.stringify({ projectId: id, mode: "detail" }));
+    } catch {
+      // 저장이 안 되어도 화면은 계속 씁니다.
+    }
+  }
+
+  async function loadProject(id) {
+    const response = await apiFetch(`/projects/${id}`);
+    if (!response.ok) throw new Error(await readError(response));
+    const data = await response.json();
+    setProjectId(id);
+    setProject(data);
+    setPreset(data?.storyboard?.preset || "따뜻한 필름");
+    setAspect(data?.storyboard?.aspect || "16:9");
+    setName(data?.name || "");
+    if ((data?.storyboard?.cards || []).length) {
+      setPhase("detail");
+      setMode("detail");
+      rememberDetail(id);
+    }
+    return data;
+  }
+
   function addPhotos(fileList) {
     const files = [...fileList].filter((file) => file.type.startsWith("image/") || /\.(jpe?g|png|webp|tiff?|bmp)$/i.test(file.name));
     if (!files.length) return;
     setPhotos((prev) => [...prev, ...files]);
+    setLocalCards((prev) => [...prev, ...files.map((file, index) => localCard(file, prev.length + index))]);
     const folder = folderFromFiles(files);
     if (folder) setFolderName(folder);
+    if (mode === "detail") {
+      startDetailPrepare([...photos, ...files]);
+    }
   }
 
   function onDrop(event) {
@@ -119,14 +169,14 @@ export default function App() {
     };
   }
 
-  async function createMacProject(cinematicAuto) {
+  async function createMacProject(cinematicAuto, fileList = photos) {
     const body = new FormData();
     body.append("name", name.trim());
     body.append("folder_name", folderName || "");
     body.append("preset", preset);
     body.append("aspect", aspect);
     body.append("cinematic_auto", cinematicAuto ? "true" : "false");
-    photos.forEach((file) => body.append("photos", file));
+    fileList.forEach((file) => body.append("photos", file));
     if (audio) body.append("audio", audio);
     const response = await apiFetch("/ui/mac-projects", { method: "POST", body });
     if (!response.ok) throw new Error(await readError(response));
@@ -158,27 +208,32 @@ export default function App() {
     }
   }
 
-  async function startDetailPrepare() {
+  async function startDetailPrepare(fileList = photos) {
+    if (preparing.current) return;
     setError("");
-    if (!photos.length) {
+    if (!fileList.length) {
       setError("사진을 한 장 이상 넣어 주세요.");
       return;
     }
+    preparing.current = true;
     setBusy(true);
+    setMode("detail");
     setPhase("working");
     setJob({ percent: 1, message: "사진을 올리는 중" });
     try {
-      const created = await createMacProject(false);
+      const created = await createMacProject(false, fileList);
       setProjectId(created.project_id);
       setProject(created.project);
+      rememberDetail(created.project_id);
       const response = await apiFetch(`/projects/${created.project_id}/prepare`, { method: "POST" });
       if (!response.ok) throw new Error(await readError(response));
       setJob(await response.json());
       setWatchId((n) => n + 1);
     } catch (err) {
       setError(String(err.message || err));
-      setPhase("form");
+      setPhase("detail");
     } finally {
+      preparing.current = false;
       setBusy(false);
     }
   }
@@ -203,12 +258,16 @@ export default function App() {
 
   async function updateCard(index, patch) {
     const next = cards.map((card, i) => (i === index ? { ...card, ...patch } : card));
-    setProject({ ...project, storyboard: { ...project.storyboard, cards: next } });
-    try {
-      await saveBoard(next);
-    } catch (err) {
-      setError(String(err.message || err));
+    if (serverCards.length) {
+      setProject({ ...project, storyboard: { ...project.storyboard, cards: next } });
+      try {
+        await saveBoard(next);
+      } catch (err) {
+        setError(String(err.message || err));
+      }
+      return;
     }
+    setLocalCards(next);
   }
 
   function onDragStart(index, event) {
@@ -225,12 +284,24 @@ export default function App() {
     const next = [...cards];
     const [moved] = next.splice(from, 1);
     next.splice(index, 0, moved);
-    setProject({ ...project, storyboard: { ...project.storyboard, cards: next } });
-    saveBoard(next).catch((err) => setError(String(err.message || err)));
+    if (serverCards.length) {
+      setProject({ ...project, storyboard: { ...project.storyboard, cards: next } });
+      saveBoard(next).catch((err) => setError(String(err.message || err)));
+      return;
+    }
+    setLocalCards(next);
   }
 
   async function startDetailRender() {
     setError("");
+    if (!photos.length && !serverCards.length) {
+      setError("사진을 한 장 이상 넣어 주세요.");
+      return;
+    }
+    if (!serverCards.length) {
+      await startDetailPrepare(photos);
+      return;
+    }
     setBusy(true);
     setPhase("working");
     try {
@@ -284,7 +355,44 @@ export default function App() {
     setJob(null);
     setReview(null);
     setError("");
+    setLocalCards([]);
+    try {
+      sessionStorage.removeItem(STORE_KEY);
+    } catch {
+      // 저장소를 비우지 못해도 화면은 처음으로 돌아갑니다.
+    }
   }
+
+  function openEasy() {
+    setMode("easy");
+    if (phase !== "working" && phase !== "done" && phase !== "review") setPhase("form");
+  }
+
+  function openDetail() {
+    setMode("detail");
+    if (phase === "working" || phase === "done" || phase === "review") return;
+    if (serverCards.length) {
+      setPhase("detail");
+      return;
+    }
+    setPhase("detail");
+    if (photos.length) startDetailPrepare(photos);
+  }
+
+  useEffect(() => {
+    const query = readQuery();
+    const fromQuery = query.get("project");
+    let stored = "";
+    try {
+      stored = JSON.parse(sessionStorage.getItem(STORE_KEY) || "{}").projectId || "";
+    } catch {
+      stored = "";
+    }
+    const id = fromQuery || (query.get("mode") === "detail" ? stored : "");
+    if (!id) return undefined;
+    loadProject(id).catch((err) => setError(String(err.message || err)));
+    return undefined;
+  }, []);
 
   useEffect(() => {
     if (phase !== "working" || !projectId) return undefined;
@@ -293,13 +401,13 @@ export default function App() {
       const data = JSON.parse(event.data);
       setJob(data);
       if (data.status === "prepared") {
-        setProject(data.project || project);
-        if (!data.project) {
-          apiFetch(`/projects/${projectId}`).then(async (response) => {
-            if (response.ok) setProject(await response.json());
-          });
-        }
+        const nextProject = data.project;
+        if (nextProject) setProject(nextProject);
+        else loadProject(projectId).catch((err) => setError(String(err.message || err)));
+        setLocalCards([]);
         setPhase("detail");
+        setMode("detail");
+        rememberDetail(projectId);
         source.close();
       }
       if (data.status === "done") {
@@ -313,7 +421,7 @@ export default function App() {
       }
       if (data.status === "error" || data.status === "cancelled") {
         setError(data.message || "작업이 멈췄습니다.");
-        setPhase(mode === "detail" && cards.length ? "detail" : "form");
+        setPhase(mode === "detail" ? "detail" : "form");
         source.close();
       }
     };
@@ -321,15 +429,21 @@ export default function App() {
     return () => source.close();
   }, [phase, projectId, watchId]);
 
+  function cardImage(card) {
+    if (card.preview) return card.preview;
+    if (projectId && card.photo) return apiUrl(`/projects/${projectId}/media/preprocessed/${card.photo}`);
+    return "";
+  }
+
   return (
     <div className="app">
       <header className="topbar">
         <div className="brand">Smart-PIC</div>
         <div className="modes">
-          <button type="button" className={mode === "easy" ? "on" : ""} onClick={() => { setMode("easy"); if (phase !== "working") setPhase("form"); }}>
+          <button type="button" className={mode === "easy" ? "on" : ""} onClick={openEasy}>
             간편 모드
           </button>
-          <button type="button" className={mode === "detail" ? "on" : ""} onClick={() => { setMode("detail"); if (phase !== "working" && phase !== "detail") setPhase("form"); }}>
+          <button type="button" className={mode === "detail" ? "on" : ""} onClick={openDetail}>
             세부 모드
           </button>
         </div>
@@ -337,7 +451,7 @@ export default function App() {
       </header>
 
       <div className="panel">
-        {phase === "form" && (
+        {mode === "easy" && phase === "form" && (
           <>
             <label>프로젝트 이름</label>
             <input
@@ -357,8 +471,8 @@ export default function App() {
                 onChange={(e) => addPhotos(e.target.files)}
               />
               <div className="meta">
-                {photoCount
-                  ? `${photoCount}장 · 예상 길이 ${formatSeconds(estimated)}`
+                {photos.length
+                  ? `${photos.length}장 · 예상 길이 ${formatSeconds(estimated)}`
                   : "아직 사진이 없습니다."}
               </div>
             </div>
@@ -382,73 +496,100 @@ export default function App() {
               ))}
             </div>
             <div className="row">
-              {mode === "easy" ? (
-                <button onClick={startEasy} disabled={busy || !photos.length}>
-                  시네마틱 영상 만들기
-                </button>
-              ) : (
-                <button onClick={startDetailPrepare} disabled={busy || !photos.length}>
-                  사진 카드 준비하기
-                </button>
-              )}
-            </div>
-          </>
-        )}
-
-        {phase === "working" && (
-          <>
-            <p>{progressText}</p>
-            <div className="progress">
-              <div style={{ width: `${job?.percent || 0}%` }} />
-            </div>
-            <p className="meta">{job?.percent || 0}%</p>
-            <div className="row">
-              <button className="danger" onClick={cancelJob}>
-                취소
+              <button onClick={startEasy} disabled={busy || !photos.length}>
+                시네마틱 영상 만들기
               </button>
             </div>
           </>
         )}
 
-        {phase === "detail" && (
+        {mode === "detail" && phase !== "done" && phase !== "review" && (
           <>
-            <p className="note">카드를 끌어 순서를 바꾸고, 사진마다 움직임과 길이를 고르세요.</p>
+            {phase === "working" && (
+              <>
+                <p>{progressText}</p>
+                <div className="progress">
+                  <div style={{ width: `${job?.percent || 0}%` }} />
+                </div>
+                <p className="meta">{job?.percent || 0}%</p>
+                <div className="row">
+                  <button className="danger" onClick={cancelJob}>
+                    취소
+                  </button>
+                </div>
+              </>
+            )}
+            <label>사진</label>
+            <div className="drop compact" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
+              <strong>사진을 여기로 끌어다 놓으면 카드가 생깁니다</strong>
+              <input
+                type="file"
+                accept={IMAGE_ACCEPT}
+                multiple
+                onChange={(e) => addPhotos(e.target.files)}
+              />
+              <div className="meta">
+                {photoCount ? `${photoCount}장 · 카드를 끌어 순서를 바꿉니다.` : "아직 사진이 없습니다."}
+              </div>
+            </div>
             <div className="cards">
               {cards.map((card, index) => (
                 <div
-                  key={card.photo}
+                  key={`${card.photo}-${index}`}
                   className="card"
                   draggable
                   onDragStart={(event) => onDragStart(index, event)}
                   onDragOver={(event) => event.preventDefault()}
                   onDrop={(event) => onDropCard(index, event)}
                 >
-                  <img src={apiUrl(`/projects/${projectId}/media/preprocessed/${card.photo}`)} alt="" />
+                  {cardImage(card) ? <img src={cardImage(card)} alt="" /> : <div className="thumb" />}
                   <div>
                     <strong>{index + 1}. {card.photo}</strong>
+                    <label>움직임</label>
+                    <div className="chips compact">
+                      {[
+                        { id: "2d", label: "2D" },
+                        { id: "25d", label: "2.5D" },
+                        { id: "ai", label: "AI" },
+                      ].map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={(card.mode || "2d") === item.id ? "on" : "ghost"}
+                          onClick={() => updateCard(index, { mode: item.id })}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                    <label>촬영 기법</label>
+                    <div className="chips compact">
+                      {CAMERAS.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={(card.camera || "dolly_in") === item.id ? "on" : "ghost"}
+                          onClick={() => updateCard(index, { camera: item.id })}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
                     <div className="card-grid">
                       <div>
-                        <label>움직임</label>
-                        <select value={card.mode} onChange={(e) => updateCard(index, { mode: e.target.value })}>
-                          <option value="2d">2D</option>
-                          <option value="25d">2.5D</option>
-                          <option value="ai">AI</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label>촬영 기법</label>
-                        <select value={card.camera || "dolly_in"} onChange={(e) => updateCard(index, { camera: e.target.value })}>
-                          {CAMERAS.map((item) => (
-                            <option key={item.id} value={item.id}>{item.label}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
                         <label>강도</label>
-                        <select value={card.intensity || "보통"} onChange={(e) => updateCard(index, { intensity: e.target.value })}>
-                          <option>미세</option>
-                          <option>보통</option>
-                        </select>
+                        <div className="chips compact">
+                          {["미세", "보통"].map((item) => (
+                            <button
+                              key={item}
+                              type="button"
+                              className={(card.intensity || "보통") === item ? "on" : "ghost"}
+                              onClick={() => updateCard(index, { intensity: item })}
+                            >
+                              {item}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                       <div>
                         <label>재생 길이(초)</label>
@@ -474,9 +615,25 @@ export default function App() {
                 </div>
               ))}
             </div>
+            {!cards.length && <p className="note">사진을 넣으면 컷마다 2D / 2.5D / AI, 촬영 기법, 강도, 재생 길이를 고를 수 있습니다.</p>}
             <div className="row">
               <button className="ghost" onClick={resetHome}>처음으로</button>
               <button onClick={startDetailRender} disabled={busy || !cards.length}>시네마틱 영상 만들기</button>
+            </div>
+          </>
+        )}
+
+        {mode === "easy" && phase === "working" && (
+          <>
+            <p>{progressText}</p>
+            <div className="progress">
+              <div style={{ width: `${job?.percent || 0}%` }} />
+            </div>
+            <p className="meta">{job?.percent || 0}%</p>
+            <div className="row">
+              <button className="danger" onClick={cancelJob}>
+                취소
+              </button>
             </div>
           </>
         )}

@@ -79,6 +79,8 @@ input[type="text"], input[type="number"], select {
   color: var(--muted);
   background: #141414;
 }
+.drop.compact { padding: 16px; margin-bottom: 14px; }
+.thumb { width: 120px; height: 80px; background: #101010; border: 1px solid var(--line); }
 .drop strong { color: var(--text); display: block; margin-bottom: 6px; }
 input[type="file"] {
   display: block;
@@ -102,6 +104,13 @@ input[type="file"] {
   border-color: var(--accent);
   color: var(--text);
 }
+.chips.compact { margin: 0 0 4px; }
+.chips.compact button {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+.card label { margin: 8px 0 4px; }
 .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
 button {
   border: 1px solid var(--accent);

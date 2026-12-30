@@ -327,7 +327,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         DispatchQueue.main.async {
             if pageReady {
                 self.rootView?.statusLabel.stringValue = "편집 화면을 여는 중입니다."
-                self.webView?.load(URLRequest(url: URL(string: "http://127.0.0.1:\(self.port)/")!))
+                let startPath = ProcessInfo.processInfo.environment["SMARTPIC_UI_PATH"] ?? "/"
+                self.webView?.load(URLRequest(url: URL(string: "http://127.0.0.1:\(self.port)\(startPath)")!))
                 self.refreshTimer = nil
             } else if ready {
                 self.rootView?.statusLabel.stringValue = "서버는 켜졌지만 편집 화면을 열지 못했습니다. 앱을 다시 열어 주세요."
