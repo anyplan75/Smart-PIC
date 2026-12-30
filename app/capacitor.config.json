@@ -1,0 +1,9 @@
+{
+  "appId": "com.anyplan75.smartpic",
+  "appName": "Smart-PIC",
+  "webDir": "dist",
+  "ios": {
+    "contentInset": "automatic",
+    "backgroundColor": "#14110e"
+  }
+}

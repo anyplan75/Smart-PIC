@@ -1,7 +1,7 @@
 # Smart-PIC — 에이전트 안내
 
 사진과 음악을 받아 프로젝트 폴더를 만들고, 사진을 전처리한 뒤 음악에 맞춰 컷을 나누고, 최종 영상(`output/final.mp4`)과 Final Cut 타임라인(`output/timeline.fcpxml`)까지 만드는 도구입니다.
-Python + FastAPI 백엔드와 React + Vite 다섯 단계 화면이 있습니다.
+Python + FastAPI 백엔드와 React + Vite 다섯 단계 화면이 있습니다. 아이폰 앱은 그 화면을 감싼 것이고, 영상은 맥 서버가 만듭니다.
 
 ## 먼저 읽을 것
 
@@ -31,6 +31,8 @@ cd app && npm install && npm run dev
 AI 열쇠는 `secrets/.env`의 `RUNWAY_API_KEY`에만 둡니다. 유료 호출은 기본으로 꺼져 있습니다.
 
 화면 개발은 서버를 켠 뒤 `http://127.0.0.1:5173`을 엽니다.
+
+아이폰 앱은 `cd app && npm run build && npx cap sync ios` 뒤에 시뮬레이터로 엽니다. Xcode 명령 앞에는 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`를 붙입니다. 실제 App Store Connect 업로드는 사용자 로그인과 팀 확인 전에는 하지 않습니다.
 
 기본 `python3`가 3.15이면 위처럼 `python3.12`로 가상환경을 만듭니다. 과학 계산 묶음이 3.15용으로 아직 없을 수 있습니다.
 영상 만들기는 FFmpeg가 필요합니다.

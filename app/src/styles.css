@@ -22,7 +22,7 @@ button, input, select {
 .app {
   max-width: 1080px;
   margin: 0 auto;
-  padding: 24px 20px 48px;
+  padding: max(24px, env(safe-area-inset-top)) 20px max(48px, env(safe-area-inset-bottom));
 }
 h1 { margin: 0 0 8px; font-size: 28px; }
 .lead { color: var(--muted); margin-bottom: 20px; }
@@ -66,6 +66,14 @@ input[type="text"], input[type="number"], select {
   text-align: center;
   color: var(--muted);
   background: #1a1511;
+  overflow: hidden;
+}
+input[type="file"] {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin-top: 8px;
+  color: var(--muted);
 }
 .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
 button {
