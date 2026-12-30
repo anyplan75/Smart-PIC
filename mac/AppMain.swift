@@ -23,6 +23,7 @@ final class MacRootView: NSView {
     let urlLabel = NSTextField(labelWithString: "이 맥에서만 쓰는 고사양 편집기입니다.")
     let codeLabel = NSTextField(labelWithString: "2.5D, 빈틈 메우기, AI 생성, 최종 영상은 이 앱에서만 만듭니다.")
     let noteLabel = NSTextField(wrappingLabelWithString: "폰 앱과 패드 앱은 각자 기기에서 할 수 있는 일만 합니다. 맥 연결은 필요하지 않습니다.")
+    let folderButton = NSButton(title: "Smart-PIC 폴더 고르기", target: nil, action: nil)
     let webView: WKWebView
 
     init(webView: WKWebView) {
@@ -46,7 +47,10 @@ final class MacRootView: NSView {
         codeLabel.textColor = NSColor(srgbRed: 224 / 255, green: 161 / 255, blue: 90 / 255, alpha: 1)
         noteLabel.textColor = NSColor(srgbRed: 224 / 255, green: 161 / 255, blue: 90 / 255, alpha: 1)
 
-        [titleLabel, statusLabel, urlLabel, codeLabel, noteLabel].forEach { banner.addSubview($0) }
+        folderButton.bezelStyle = .rounded
+        folderButton.isHidden = true
+
+        [titleLabel, statusLabel, urlLabel, codeLabel, noteLabel, folderButton].forEach { banner.addSubview($0) }
         addSubview(banner)
         addSubview(webView)
     }
@@ -58,7 +62,8 @@ final class MacRootView: NSView {
         let bannerHeight: CGFloat = 148
         banner.frame = NSRect(x: 0, y: bounds.height - bannerHeight, width: bounds.width, height: bannerHeight)
         webView.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - bannerHeight))
-        titleLabel.frame = NSRect(x: 20, y: 112, width: bounds.width - 40, height: 26)
+        titleLabel.frame = NSRect(x: 20, y: 112, width: bounds.width - 220, height: 26)
+        folderButton.frame = NSRect(x: max(20, bounds.width - 190), y: 110, width: 170, height: 28)
         statusLabel.frame = NSRect(x: 20, y: 88, width: bounds.width - 40, height: 20)
         urlLabel.frame = NSRect(x: 20, y: 60, width: bounds.width - 40, height: 24)
         codeLabel.frame = NSRect(x: 20, y: 32, width: bounds.width - 40, height: 26)
@@ -73,7 +78,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var serverProcess: Process?
     private var startedServer = false
     private var refreshTimer: Timer?
+    private var scopedRoot: URL?
     private let port = 8765
+    private let bookmarkKey = "smartpic.projectRootBookmark"
+    private let darkBackground = NSColor(srgbRed: 20 / 255, green: 17 / 255, blue: 14 / 255, alpha: 1)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let window = NSWindow(
@@ -84,13 +92,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         )
         window.title = "Smart-PIC 맥"
         window.minSize = NSSize(width: 900, height: 640)
-        window.backgroundColor = NSColor(srgbRed: 20 / 255, green: 17 / 255, blue: 14 / 255, alpha: 1)
+        window.backgroundColor = darkBackground
         window.center()
 
         let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
         web.navigationDelegate = self
         web.uiDelegate = self
+        web.setValue(false, forKey: "drawsBackground")
+        if #available(macOS 12.0, *) {
+            web.underPageBackgroundColor = darkBackground
+        }
         let root = MacRootView(webView: web)
+        root.folderButton.target = self
+        root.folderButton.action = #selector(chooseProjectFolder)
         window.contentView = root
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -100,7 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         self.rootView = root
 
         DispatchQueue.global(qos: .userInitiated).async {
-            self.startEverything()
+            self.startEverything(allowPrompt: true)
         }
     }
 
@@ -126,6 +140,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             } else {
                 completionHandler(nil)
             }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        showStatus("서버와 편집 화면이 켜졌습니다. 이 창을 닫으면 서버도 함께 꺼집니다.")
+        showFolderButton(false)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        showStatus("편집 화면을 열지 못했습니다. 앱을 다시 열어 주세요.")
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        showStatus("편집 화면을 열지 못했습니다. 서버가 켜져 있는지 확인해 주세요.")
+    }
+
+    @objc private func chooseProjectFolder() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.startEverything(allowPrompt: true, forcePrompt: true)
         }
     }
 
@@ -172,32 +205,120 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         if startedServer {
             serverProcess?.terminate()
         }
+        scopedRoot?.stopAccessingSecurityScopedResource()
     }
 
-    private func projectRoot() -> URL? {
+    /// 폴더 안의 서버 파일과 파이썬을 실제로 읽을 수 있는지 확인합니다.
+    private func canUseProject(_ root: URL) -> Bool {
+        let marker = root.appendingPathComponent("server/main.py")
+        let python = root.appendingPathComponent(".venv/bin/python")
+        guard let data = try? Data(contentsOf: marker), !data.isEmpty else {
+            return false
+        }
+        return FileManager.default.isReadableFile(atPath: python.path)
+    }
+
+    private func knownProjectRoots() -> [URL] {
+        var roots: [URL] = []
         var url = Bundle.main.bundleURL
         for _ in 0..<6 {
             url.deleteLastPathComponent()
-            let marker = url.appendingPathComponent("server/main.py")
-            if FileManager.default.fileExists(atPath: marker.path) {
-                return url
-            }
+            roots.append(url)
         }
-        let fallback = URL(fileURLWithPath: "/Users/anyplan/Dev/Smart-PIC", isDirectory: true)
-        if FileManager.default.fileExists(atPath: fallback.appendingPathComponent("server/main.py").path) {
-            return fallback
-        }
-        return nil
+        roots.append(URL(fileURLWithPath: "/Users/anyplan/Dev/Smart-PIC", isDirectory: true))
+        return roots
     }
 
-    private func startEverything() {
-        guard let root = projectRoot() else {
-            showStatus("Smart-PIC 폴더를 찾지 못했습니다. 앱을 Smart-PIC 폴더 안에 두세요.")
+    private func loadBookmarkedRoot() -> URL? {
+        guard let data = UserDefaults.standard.data(forKey: bookmarkKey) else {
+            return nil
+        }
+        var stale = false
+        guard let url = try? URL(
+            resolvingBookmarkData: data,
+            options: [.withSecurityScope],
+            relativeTo: nil,
+            bookmarkDataIsStale: &stale
+        ) else {
+            return nil
+        }
+        _ = url.startAccessingSecurityScopedResource()
+        scopedRoot = url
+        if stale {
+            saveBookmark(for: url)
+        }
+        return canUseProject(url) ? url : nil
+    }
+
+    private func saveBookmark(for url: URL) {
+        guard let data = try? url.bookmarkData(
+            options: [.withSecurityScope],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) else {
+            return
+        }
+        UserDefaults.standard.set(data, forKey: bookmarkKey)
+    }
+
+    private func projectRoot(allowPrompt: Bool, forcePrompt: Bool) -> URL? {
+        if !forcePrompt {
+            if let bookmarked = loadBookmarkedRoot() {
+                return bookmarked
+            }
+            for candidate in knownProjectRoots() {
+                if canUseProject(candidate) {
+                    return candidate
+                }
+            }
+        }
+        guard allowPrompt, let chosen = askForProjectRoot() else {
+            return nil
+        }
+        _ = chosen.startAccessingSecurityScopedResource()
+        scopedRoot = chosen
+        guard canUseProject(chosen) else {
+            return nil
+        }
+        saveBookmark(for: chosen)
+        return chosen
+    }
+
+    private func askForProjectRoot() -> URL? {
+        let semaphore = DispatchSemaphore(value: 0)
+        var chosen: URL?
+        DispatchQueue.main.async {
+            self.showFolderButton(true)
+            self.showStatus("Smart-PIC 폴더를 골라 주세요. 서버와 편집 화면이 그 폴더에서 켜집니다.")
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.allowsMultipleSelection = false
+            panel.canCreateDirectories = false
+            panel.message = "Smart-PIC 폴더를 고르세요. 보통 /Users/anyplan/Dev/Smart-PIC 입니다."
+            panel.prompt = "이 폴더 사용"
+            panel.directoryURL = URL(fileURLWithPath: "/Users/anyplan/Dev/Smart-PIC", isDirectory: true)
+            panel.begin { result in
+                if result == .OK {
+                    chosen = panel.url
+                }
+                semaphore.signal()
+            }
+        }
+        semaphore.wait()
+        return chosen
+    }
+
+    private func startEverything(allowPrompt: Bool, forcePrompt: Bool = false) {
+        guard let root = projectRoot(allowPrompt: allowPrompt, forcePrompt: forcePrompt) else {
+            showStatus("Smart-PIC 폴더를 열 수 없습니다. 위쪽 단추로 폴더를 다시 골라 주세요.")
+            showFolderButton(true)
             return
         }
         let python = root.appendingPathComponent(".venv/bin/python")
-        if !FileManager.default.isExecutableFile(atPath: python.path) {
+        if !FileManager.default.isReadableFile(atPath: python.path) {
             showStatus("맥 준비가 아직입니다. Python 가상환경이 없습니다.")
+            showFolderButton(true)
             return
         }
 
@@ -208,7 +329,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 try startServer(root: root, python: python)
                 startedServer = true
             } catch {
-                showStatus("서버를 켜지 못했습니다.")
+                showStatus("서버를 켜지 못했습니다. Smart-PIC 폴더를 다시 골라 주세요.")
+                showFolderButton(true)
                 return
             }
         }
@@ -216,7 +338,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let ready = waitForHealth(seconds: 40)
         DispatchQueue.main.async {
             if ready {
-                self.rootView?.statusLabel.stringValue = "서버와 편집 화면이 켜졌습니다. 이 창을 닫으면 서버도 함께 꺼집니다."
+                self.rootView?.statusLabel.stringValue = "편집 화면을 여는 중입니다."
                 self.webView?.load(URLRequest(url: URL(string: "http://127.0.0.1:\(self.port)/")!))
                 self.refreshTimer = nil
             } else {
@@ -227,7 +349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     private func ensureUiBuilt(root: URL) {
         let dist = root.appendingPathComponent("app/dist/index.html")
-        if FileManager.default.fileExists(atPath: dist.path) {
+        if (try? Data(contentsOf: dist)) != nil {
             return
         }
         showStatus("편집 화면을 처음 준비하는 중입니다.")
@@ -252,8 +374,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         env["SMARTPIC_PORT"] = String(port)
         env["SMARTPIC_PERSONAL"] = "1"
         process.environment = env
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        let logURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("smartpic-server.log")
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        if let handle = try? FileHandle(forWritingTo: logURL) {
+            process.standardOutput = handle
+            process.standardError = handle
+        } else {
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+        }
         try process.run()
         serverProcess = process
     }
@@ -290,6 +419,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func showStatus(_ text: String) {
         DispatchQueue.main.async {
             self.rootView?.statusLabel.stringValue = text
+        }
+    }
+
+    private func showFolderButton(_ visible: Bool) {
+        DispatchQueue.main.async {
+            self.rootView?.folderButton.isHidden = !visible
         }
     }
 }
