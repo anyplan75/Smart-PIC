@@ -421,6 +421,10 @@ class VeoVideoGenerator(BaseVideoGenerator):
         load_gemini_key()
         if not gemini_key_present():
             raise AiBridgeError("제미나이 열쇠가 없습니다.")
+        try:
+            from google import genai  # noqa: F401
+        except ImportError as exc:
+            raise AiBridgeError("제미나이 연결 모듈이 없습니다.") from exc
         if not paid_calls_allowed():
             raise AiBridgeError("유료 호출이 꺼져 있습니다.")
 

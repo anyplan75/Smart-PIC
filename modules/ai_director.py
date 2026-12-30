@@ -9,6 +9,7 @@ project.json 에 기록합니다. AI 생성은 핵심 컷만 고릅니다.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,32 @@ from server.project_store import load_project_json, save_project_json
 
 FLASH_MODEL = "gemini-3.5-flash-lite"
 MAX_AI_CUTS = 2
+_KEY_RE = re.compile(r"AIza[0-9A-Za-z_\-]{8,}")
+_QUERY_KEY_RE = re.compile(r"([?&]key=)[^&\s]+", re.I)
+
+
+def public_recommend_note(text: str) -> str:
+    """화면에 보여 줄 추천 안내. 한도 초과는 짧게 적고, 열쇠 값은 넣지 않습니다."""
+    raw = str(text or "")
+    lower = raw.lower()
+    if "429" in raw or "resource_exhausted" in lower or ("quota" in lower and "exceed" in lower):
+        return "촬영 추천 한도 초과"
+    if "한도 초과" in raw and "추천" in raw:
+        return "촬영 추천 한도 초과"
+    if "no module named 'google'" in lower or "no module named \"google\"" in lower:
+        return "제미나이 연결 모듈이 없어 촬영 추천을 건너뛰었습니다."
+    if "열쇠가 없어" in raw or "연결 모듈이 없어" in raw:
+        return _KEY_RE.sub("", _QUERY_KEY_RE.sub(r"\1", raw))
+    if "촬영 추천을 받지 못했습니다" in raw or "촬영 추천을 건너뛰었습니다" in raw:
+        if "{" in raw or "permission_denied" in lower or "403" in raw or "http" in lower:
+            return "촬영 추천을 받지 못했습니다."
+    cleaned = _KEY_RE.sub("", raw)
+    cleaned = _QUERY_KEY_RE.sub(r"\1", cleaned)
+    return cleaned
+
+
+def public_recommend_error(exc: BaseException) -> str:
+    return public_recommend_note(str(exc))
 
 
 def _photo_path(project_dir: Path, photo: dict[str, Any]) -> Path | None:
@@ -67,12 +94,26 @@ def recommend_project(project_dir: Path) -> dict[str, Any]:
         data["notes"] = notes
         save_project_json(project_dir, data)
         return data
+    try:
+        import google.genai  # noqa: F401
+    except ImportError:
+        from scripts.ensure_gemini_module import main as ensure_gemini_module
+
+        ensure_gemini_module()
+        try:
+            import google.genai  # noqa: F401
+        except ImportError:
+            notes = list(data.get("notes") or [])
+            notes.append("제미나이 연결 모듈이 없어 촬영 추천을 건너뛰었습니다. 앱을 다시 열면 모듈을 설치합니다.")
+            data["notes"] = notes
+            save_project_json(project_dir, data)
+            return data
 
     try:
         advice = _ask_flash(project_dir, photos)
     except Exception as exc:
         notes = list(data.get("notes") or [])
-        notes.append(f"촬영 추천을 받지 못했습니다: {exc}")
+        notes.append(public_recommend_error(exc))
         data["notes"] = notes
         save_project_json(project_dir, data)
         return data

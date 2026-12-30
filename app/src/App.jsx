@@ -63,6 +63,22 @@ function modeLabel(id) {
   return MODE_LABELS[id] || "2D";
 }
 
+function publicNote(note) {
+  const text = String(note || "");
+  const lower = text.toLowerCase();
+  if (text.includes("429") || lower.includes("resource_exhausted") || (lower.includes("quota") && lower.includes("exceed"))) {
+    return "촬영 추천 한도 초과";
+  }
+  if (text.includes("한도 초과") && text.includes("추천")) return "촬영 추천 한도 초과";
+  if (lower.includes("no module named 'google'") || lower.includes('no module named "google"')) {
+    return "제미나이 연결 모듈이 없어 촬영 추천을 건너뛰었습니다.";
+  }
+  if ((text.includes("촬영 추천을 받지 못했습니다") || text.includes("촬영 추천을 건너뛰었습니다")) && (text.includes("{") || lower.includes("permission_denied") || text.includes("403"))) {
+    return "촬영 추천을 받지 못했습니다.";
+  }
+  return text.replace(/AIza[0-9A-Za-z_-]{8,}/g, "").replace(/([?&]key=)[^&\s]+/gi, "$1");
+}
+
 function recommendationText(card) {
   if (!card) return "";
   const camera = card.recommended_camera || card.camera || "dolly_in";
@@ -108,7 +124,10 @@ export default function App() {
   const [geminiKeyInput, setGeminiKeyInput] = useState("");
   const [geminiKeyNote, setGeminiKeyNote] = useState("");
   const [geminiKeySaved, setGeminiKeySaved] = useState(false);
+  const [folderChoices, setFolderChoices] = useState([]);
+  const [folderPath, setFolderPath] = useState("");
   const preparing = useRef(false);
+  const pendingJoin = useRef(false);
 
   const serverCards = project?.storyboard?.cards || [];
   const cards = serverCards.length ? serverCards : localCards;
@@ -117,7 +136,9 @@ export default function App() {
   const aiCount = cards.filter((card) => (card.mode || "2d") === "ai").length;
   const estimatedKrw = Number(project?.storyboard?.cost?.estimated_krw || 0);
   const overBudget = aiCount > 0 && estimatedKrw > Number(budgetKrw || 0);
-  const recommendNotes = (project?.notes || []).filter((note) => String(note).includes("추천"));
+  const recommendNotes = (project?.notes || [])
+    .map((note) => publicNote(note))
+    .filter((note) => /추천|한도|열쇠|모듈/.test(note));
 
   const progressText = useMemo(() => {
     if (!job) return "사진을 올리는 중";
@@ -146,14 +167,18 @@ export default function App() {
     setName(data?.name || "");
     setLocalCards([]);
     setSelected(0);
-    if ((data?.video?.cut_files || []).length) setPhase("done");
+    if ((data?.video?.cut_files || []).length || data?.video?.final_mp4) setPhase("done");
     else setPhase("form");
     rememberProject(id);
     return data;
   }
 
+  function imageFiles(fileList) {
+    return [...fileList].filter((file) => file.type.startsWith("image/") || /\.(jpe?g|png|webp|tiff?|bmp)$/i.test(file.name));
+  }
+
   function addPhotos(fileList) {
-    const files = [...fileList].filter((file) => file.type.startsWith("image/") || /\.(jpe?g|png|webp|tiff?|bmp)$/i.test(file.name));
+    const files = imageFiles(fileList);
     if (!files.length) return;
     const nextPhotos = [...photos, ...files];
     setPhotos(nextPhotos);
@@ -161,6 +186,100 @@ export default function App() {
     const folder = folderFromFiles(files);
     if (folder) setFolderName(folder);
     startPrepare(nextPhotos);
+  }
+
+  function chooseDetailFolderFiles(fileList) {
+    const files = imageFiles(fileList);
+    if (!files.length) {
+      setError("이 폴더에는 사진이 없습니다.");
+      return;
+    }
+    const folder = folderFromFiles(files);
+    if (folder) setFolderName(folder);
+    setFolderPath(folder || "고른 폴더");
+    setFolderChoices(files.map((file) => ({
+      name: file.name,
+      file,
+      url: URL.createObjectURL(file),
+      checked: true,
+    })));
+  }
+
+  async function loadServerPhotoFolder() {
+    const response = await apiFetch("/ui/photo-folder");
+    if (!response.ok) throw new Error(await readError(response));
+    const data = await response.json();
+    setFolderPath(data.path || "");
+    if (data.name) setFolderName(data.name);
+    setFolderChoices((data.photos || []).map((item) => ({
+      name: item.name,
+      url: apiUrl(item.url),
+      checked: true,
+      fromServer: true,
+    })));
+  }
+
+  function chooseDetailFolder() {
+    setError("");
+    const handler = window.webkit?.messageHandlers?.smartpic;
+    if (handler) {
+      handler.postMessage({ action: "choosePhotoFolder" });
+      return;
+    }
+    const input = document.getElementById("detail-folder-input");
+    if (input) input.click();
+  }
+
+  function toggleFolderChoice(name) {
+    setFolderChoices((prev) => prev.map((item) => (item.name === name ? { ...item, checked: !item.checked } : item)));
+  }
+
+  async function makeFolderFilm() {
+    const selectedChoices = folderChoices.filter((item) => item.checked);
+    if (!selectedChoices.length) {
+      setError("필요한 사진을 한 장 이상 골라 주세요.");
+      return;
+    }
+    pendingJoin.current = true;
+    if (selectedChoices.every((item) => item.fromServer)) {
+      setError("");
+      setBusy(true);
+      setPhase("working");
+      setJob({ percent: 1, message: "고른 사진으로 영상을 준비합니다" });
+      try {
+        const response = await apiFetch("/ui/mac-projects-from-folder", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: name.trim(),
+            folder_name: folderName || "",
+            preset,
+            aspect,
+            names: selectedChoices.map((item) => item.name),
+          }),
+        });
+        if (!response.ok) throw new Error(await readError(response));
+        const created = await response.json();
+        setProjectId(created.project_id);
+        setProject(created.project);
+        rememberProject(created.project_id);
+        const prepare = await apiFetch(`/projects/${created.project_id}/prepare`, { method: "POST" });
+        if (!prepare.ok) throw new Error(await readError(prepare));
+        setJob(await prepare.json());
+        setWatchId((n) => n + 1);
+      } catch (err) {
+        pendingJoin.current = false;
+        setError(String(err.message || err));
+        setPhase("form");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    const files = selectedChoices.map((item) => item.file).filter(Boolean);
+    setPhotos(files);
+    setLocalCards(files.map((file, index) => localCard(file, index)));
+    await startPrepare(files);
   }
 
   function onDrop(event) {
@@ -264,6 +383,51 @@ export default function App() {
         setError(String(err.message || err));
       }
     }
+  }
+
+  async function startJoin() {
+    setError("");
+    if (!serverCards.length) {
+      setError("사진을 분석한 뒤에 긴 영상을 만들 수 있습니다.");
+      return;
+    }
+    if (overBudget) {
+      setError("예상 비용이 예산 상한을 넘어 영상을 만들 수 없습니다.");
+      return;
+    }
+    setBusy(true);
+    setPhase("working");
+    try {
+      await saveBoard(cards);
+      const response = await apiFetch(`/projects/${projectId}/join`, { method: "POST" });
+      if (!response.ok) throw new Error(await readError(response));
+      setJob(await response.json());
+      setWatchId((n) => n + 1);
+    } catch (err) {
+      setError(String(err.message || err));
+      setPhase("form");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function moveCard(index, direction) {
+    const nextIndex = index + direction;
+    if (nextIndex < 0 || nextIndex >= cards.length) return;
+    const next = [...cards];
+    const [picked] = next.splice(index, 1);
+    next.splice(nextIndex, 0, picked);
+    setSelected(nextIndex);
+    if (serverCards.length) {
+      setProject({ ...project, storyboard: { ...project.storyboard, cards: next } });
+      try {
+        await saveBoard(next);
+      } catch (err) {
+        setError(String(err.message || err));
+      }
+      return;
+    }
+    setLocalCards(next);
   }
 
   async function startCuts(indexes) {
@@ -405,6 +569,9 @@ export default function App() {
     setPhotos([]);
     setLocalCards([]);
     setSelected(0);
+    setFolderChoices([]);
+    setFolderPath("");
+    pendingJoin.current = false;
     try {
       sessionStorage.removeItem(STORE_KEY);
     } catch {
@@ -433,12 +600,22 @@ export default function App() {
     const onFolder = () => {
       loadSaveDir().catch((err) => setError(String(err.message || err)));
     };
+    const onPhotoFolder = () => {
+      loadServerPhotoFolder().catch((err) => setError(String(err.message || err)));
+    };
     window.addEventListener("smartpic-save-folder", onFolder);
+    window.addEventListener("smartpic-photo-folder", onPhotoFolder);
     if (!id) {
-      return () => window.removeEventListener("smartpic-save-folder", onFolder);
+      return () => {
+        window.removeEventListener("smartpic-save-folder", onFolder);
+        window.removeEventListener("smartpic-photo-folder", onPhotoFolder);
+      };
     }
     loadProject(id).catch((err) => setError(String(err.message || err)));
-    return () => window.removeEventListener("smartpic-save-folder", onFolder);
+    return () => {
+      window.removeEventListener("smartpic-save-folder", onFolder);
+      window.removeEventListener("smartpic-photo-folder", onPhotoFolder);
+    };
   }, []);
 
   useEffect(() => {
@@ -455,9 +632,14 @@ export default function App() {
         } else loadProject(projectId).catch((err) => setError(String(err.message || err)));
         setLocalCards([]);
         setSelected(0);
-        setPhase("form");
         rememberProject(projectId);
         source.close();
+        if (pendingJoin.current) {
+          pendingJoin.current = false;
+          startJoin();
+          return;
+        }
+        setPhase("form");
       }
       if (data.status === "done") {
         const nextProject = data.project;
@@ -492,9 +674,9 @@ export default function App() {
         {cardImage(card) ? <img src={cardImage(card)} alt="" /> : <div className="thumb" />}
         <div>
           <strong>{index + 1}. {card.photo}</strong>
-          <p className="note">이 사진 한 장의 촬영 컷입니다. 다른 사진과 이어 붙이지 않습니다.</p>
+          <p className="note">{detail ? "이 사진의 방식, 순서, 길이를 고릅니다." : "이 사진 한 장의 촬영 컷입니다. 다른 사진과 이어 붙이지 않습니다."}</p>
           {recommendationText(card) && <p className="note">{recommendationText(card)}. 아래에서 바꿀 수 있습니다.</p>}
-          {(detail || card.recommended_mode) && (
+          {detail && (
             <>
               <label>움직임</label>
               <div className="chips compact">
@@ -515,7 +697,7 @@ export default function App() {
               </div>
             </>
           )}
-          <label>촬영 기법</label>
+          <label>{detail ? "촬영 기법" : "효과"}</label>
           <div className="chips compact">
             {CAMERAS.map((item) => (
               <button
@@ -528,43 +710,49 @@ export default function App() {
               </button>
             ))}
           </div>
-          <div className="card-grid">
-            <div>
-              <label>강도</label>
-              <div className="chips compact">
-                {["미세", "보통"].map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    className={(card.intensity || "보통") === item ? "on" : "ghost"}
-                    onClick={() => updateCard(index, { intensity: item })}
-                  >
-                    {item}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div>
-              <label>재생 길이(초)</label>
-              <input
-                type="number"
-                min="0.8"
-                max="12"
-                step="0.1"
-                value={card.duration ?? 3}
-                onChange={(e) => updateCard(index, { duration: Number(e.target.value) })}
-              />
-            </div>
-          </div>
           {detail && (
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={Boolean(card.handheld)}
-                onChange={(e) => updateCard(index, { handheld: e.target.checked })}
-              />
-              미세 핸드헬드
-            </label>
+            <>
+              <div className="card-grid">
+                <div>
+                  <label>강도</label>
+                  <div className="chips compact">
+                    {["미세", "보통"].map((item) => (
+                      <button
+                        key={item}
+                        type="button"
+                        className={(card.intensity || "보통") === item ? "on" : "ghost"}
+                        onClick={() => updateCard(index, { intensity: item })}
+                      >
+                        {item}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <label>재생 길이(초)</label>
+                  <input
+                    type="number"
+                    min="0.8"
+                    max="12"
+                    step="0.1"
+                    value={card.duration ?? 3}
+                    onChange={(e) => updateCard(index, { duration: Number(e.target.value) })}
+                  />
+                </div>
+              </div>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={Boolean(card.handheld)}
+                  onChange={(e) => updateCard(index, { handheld: e.target.checked })}
+                />
+                미세 핸드헬드
+              </label>
+              <div className="row tight">
+                <button type="button" className="ghost" onClick={() => moveCard(index, -1)} disabled={index === 0}>앞으로</button>
+                <button type="button" className="ghost" onClick={() => moveCard(index, 1)} disabled={index >= cards.length - 1}>뒤로</button>
+              </div>
+            </>
           )}
         </div>
       </div>
@@ -626,8 +814,47 @@ export default function App() {
               </div>
             </div>
             {recommendNotes.map((note) => (
-              <p className="note" key={note}>{note}</p>
+              <p className={note.includes("한도 초과") ? "error" : "note"} key={note}>{note}</p>
             ))}
+
+            {mode === "detail" && (
+              <div className="save-folder">
+                <label>사진 폴더</label>
+                <p className="note">폴더를 고른 뒤 필요한 사진만 골라 긴 영상을 만듭니다.</p>
+                <p className="meta">{folderPath || "아직 폴더를 고르지 않았습니다."}</p>
+                <div className="row tight">
+                  <button type="button" className="ghost" onClick={chooseDetailFolder}>사진 폴더 고르기</button>
+                </div>
+                <input
+                  id="detail-folder-input"
+                  type="file"
+                  accept={IMAGE_ACCEPT}
+                  multiple
+                  webkitdirectory=""
+                  directory=""
+                  hidden
+                  onChange={(e) => chooseDetailFolderFiles(e.target.files)}
+                />
+                {folderChoices.length > 0 && (
+                  <div className="folder-choices">
+                    {folderChoices.map((item) => (
+                      <label className="check" key={item.name}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(item.checked)}
+                          onChange={() => toggleFolderChoice(item.name)}
+                        />
+                        {item.url ? <img src={item.url} alt="" /> : null}
+                        {item.name}
+                      </label>
+                    ))}
+                    <div className="row tight">
+                      <button type="button" onClick={makeFolderFilm} disabled={busy}>고른 사진으로 긴 영상 만들기</button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {cards.length > 0 && (
               <div className="photo-list">
@@ -648,7 +875,7 @@ export default function App() {
 
             {renderPhotoSettings(current, selected, mode === "detail")}
 
-            {cards.length > 0 && (
+            {mode === "detail" && cards.length > 0 && (
               <div className="ai-budget">
                 <label>AI 컷</label>
                 <p className="meta">AI 컷 {aiCount}장 · 예상 {estimatedKrw.toLocaleString("ko-KR")}원 · 예산 상한 {Number(budgetKrw || 0).toLocaleString("ko-KR")}원</p>
@@ -671,6 +898,9 @@ export default function App() {
                   <p className="error">예상 비용이 예산 상한을 넘어 촬영 컷 만들기 단추를 잠갔습니다.</p>
                 )}
               </div>
+            )}
+            {mode !== "detail" && project?.storyboard?.intro_title && (
+              <p className="note">도입 제목: {project.storyboard.intro_title}</p>
             )}
 
             <label>프리셋</label>
@@ -725,13 +955,26 @@ export default function App() {
                   추천대로 모두 각각 만들기
                 </button>
               )}
+              {mode === "detail" && cards.length > 1 && (
+                <button type="button" className="ghost" onClick={startJoin} disabled={busy || !serverCards.length || overBudget}>
+                  이어 붙여 긴 영상 만들기
+                </button>
+              )}
             </div>
           </>
         )}
 
         {phase === "done" && (
           <>
-            <p>사진마다 촬영 컷 파일이 따로 있습니다. 한 편으로 합치지 않았습니다.</p>
+            {project?.video?.final_mp4 ? (
+              <>
+                <p>컷을 이어 긴 영상을 만들었습니다.</p>
+                <video src={apiUrl(`/projects/${projectId}/final.mp4`)} controls />
+                {project?.video?.final_saved_path && <p className="note">저장됨: {project.video.final_saved_path}</p>}
+              </>
+            ) : (
+              <p>사진마다 촬영 컷 파일이 따로 있습니다. 한 편으로 합치지 않았습니다.</p>
+            )}
             {saveDir && <p className="note">저장 폴더: {saveDir}</p>}
             {saveNeedPermission && (
               <p className="error">사진 폴더에 쓸 권한이 없습니다. 폴더 고르기를 눌러 주세요.</p>

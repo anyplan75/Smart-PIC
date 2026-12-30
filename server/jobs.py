@@ -18,7 +18,7 @@ from modules.fcpxml_exporter import export_fcpxml
 from modules.post_ffmpeg import pass1_grade_clips, pass2_assemble
 from modules.preprocessor import preprocess_project
 from modules.storyboard_render import JobCancelled, render_storyboard_clips
-from server.cut_save import copy_exported_cuts, current_save_dir
+from server.cut_save import copy_cut_file, copy_exported_cuts, current_save_dir
 from server.project_store import load_project_json, save_project_json
 from server.storyboard import default_cards, restore_storyboard_order, save_storyboard
 
@@ -158,8 +158,10 @@ def _run_prepare(project_id: str, project_dir: Path) -> None:
 
             data = recommend_project(project_dir)
         except Exception as exc:
+            from modules.ai_director import public_recommend_error
+
             notes = list(data.get("notes") or [])
-            notes.append(f"촬영 추천을 건너뛰었습니다: {exc}")
+            notes.append(public_recommend_error(exc))
             data["notes"] = notes
             save_project_json(project_dir, data)
         _progress(project_id, "analyze", 1, 1, "사진과 음악 분석이 끝났습니다")
@@ -520,6 +522,114 @@ def _run_cut_job(project_id: str, project_dir: Path, indexes: list[int] | None) 
             message=f"작업 중 문제가 생겼습니다: {exc}",
             error=str(exc),
         )
+
+
+def _run_join_job(project_id: str, project_dir: Path) -> None:
+    """사진별 컷을 이어서 긴 영상 하나를 만듭니다. 마무리 문구는 넣지 않습니다."""
+    try:
+        _update(project_id, status="running", cancel=False, error="", percent=1, message="긴 영상을 준비합니다")
+        data = load_project_json(project_dir)
+        story = dict(data.get("storyboard") or {})
+        cards = list(story.get("cards") or [])
+        if not cards:
+            raise RuntimeError("사진을 분석한 뒤에 긴 영상을 만들 수 있습니다.")
+        motion = list((data.get("video") or {}).get("motion_clips") or [])
+        if len(motion) < len(cards):
+            _progress(project_id, "motion", 0, len(cards), "사진마다 촬영 컷을 만듭니다")
+            render_storyboard_clips(
+                project_dir,
+                preset_name=story.get("preset"),
+                fit_mode=str(story.get("fit") or "crop"),
+                reuse=True,
+                separate_cuts=True,
+                progress=lambda stage, cur, tot, msg: _progress(project_id, stage, cur, tot, msg),
+                cancelled=lambda: _cancelled(project_id),
+            )
+        if _cancelled(project_id):
+            raise JobCancelled()
+        _progress(project_id, "grade", 0, 1, "컷마다 색을 맞춥니다")
+        pass1_grade_clips(project_dir, preset_name=story.get("preset"))
+        _progress(project_id, "grade", 1, 1, "색보정이 끝났습니다")
+        _export_cut_files(project_dir, list(range(len(cards))))
+        if _needs_review(project_dir):
+            data = load_project_json(project_dir)
+            _update(
+                project_id,
+                status="review",
+                percent=85,
+                stage="review",
+                message="AI 컷을 확인한 뒤 긴 영상을 이어 주세요.",
+                project=data,
+            )
+            return
+        _finish_outputs(project_id, project_dir, story.get("preset"))
+        final_path = project_dir / "output" / "final.mp4"
+        saved_path = ""
+        save_error = ""
+        if final_path.is_file():
+            try:
+                saved_path = str(copy_cut_file(project_dir, final_path))
+            except OSError as exc:
+                save_error = str(exc)
+        data = load_project_json(project_dir)
+        video = dict(data.get("video") or {})
+        video["final_saved_path"] = saved_path
+        if save_error:
+            video["final_save_error"] = save_error
+        data["video"] = video
+        save_project_json(project_dir, data)
+        _update(
+            project_id,
+            status="done",
+            percent=100,
+            stage="done",
+            message="컷을 이어 긴 영상을 만들었습니다.",
+            final_mp4=str(final_path.resolve()) if final_path.is_file() else "",
+            project=data,
+        )
+    except JobCancelled:
+        data = load_project_json(project_dir)
+        data["status"] = "cancelled"
+        notes = list(data.get("notes") or [])
+        notes.append("사용자가 긴 영상 만들기를 취소했습니다.")
+        data["notes"] = notes
+        save_project_json(project_dir, data)
+        _update(project_id, status="cancelled", message="작업을 취소했습니다.", cancelled=True)
+    except Exception as exc:
+        _update(
+            project_id,
+            status="error",
+            message=f"작업 중 문제가 생겼습니다: {exc}",
+            error=str(exc),
+        )
+
+
+def start_join_job(project_id: str, project_dir: Path) -> dict[str, Any]:
+    data = load_project_json(project_dir)
+    story = data.get("storyboard") or {}
+    cards = list(story.get("cards") or [])
+    if not cards:
+        raise RuntimeError("사진을 분석한 뒤에 긴 영상을 만들 수 있습니다.")
+    cost = estimate_storyboard_cost(cards, list((data.get("audio") or {}).get("cuts") or []))
+    budget = int(story.get("budget_krw") or 0)
+    if int(cost.get("estimated_krw") or 0) > budget:
+        raise RuntimeError("예상 비용이 예산 상한을 넘어 영상을 만들 수 없습니다.")
+    with _LOCK:
+        current = _JOBS.get(project_id) or {}
+        if current.get("status") == "running":
+            return job_snapshot(project_id)
+        _JOBS[project_id] = {
+            "project_id": project_id,
+            "status": "running",
+            "stage": "queued",
+            "percent": 0,
+            "message": "긴 영상 만들기를 시작합니다",
+            "cancel": False,
+            "cancelled": False,
+        }
+    thread = threading.Thread(target=_run_join_job, args=(project_id, project_dir), daemon=True)
+    thread.start()
+    return job_snapshot(project_id)
 
 
 def start_cut_job(project_id: str, project_dir: Path, indexes: list[int] | None = None) -> dict[str, Any]:

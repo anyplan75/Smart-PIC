@@ -12,6 +12,11 @@ if [[ ! -x "$ROOT/.venv/bin/python" ]]; then
   exit 1
 fi
 
+if ! "$ROOT/.venv/bin/python" "$ROOT/scripts/ensure_gemini_module.py"; then
+  echo "제미나이 연결 모듈을 설치하지 못했습니다."
+  exit 1
+fi
+
 if [[ ! -d "$ROOT/app/node_modules" ]]; then
   echo "화면 파일을 처음 준비합니다."
   (cd "$ROOT/app" && npm install)

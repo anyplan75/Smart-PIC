@@ -65,7 +65,8 @@ from modules.fcpxml_exporter import export_fcpxml
 from modules.presets import list_preset_names, load_presets
 from modules.preprocessor import preprocess_project
 from server.cut_save import copy_cut_file, set_save_dir, status as cut_save_status
-from server.jobs import job_snapshot, request_cancel, start_cut_job, start_job, start_prepare, start_review_action
+from server.jobs import job_snapshot, request_cancel, start_cut_job, start_job, start_join_job, start_prepare, start_review_action
+from server.photo_folder import folder_status, preview_path, selected_photo_paths, set_photo_folder
 from server.review import review_payload
 from server.pipeline import (
     run_analyze,
@@ -326,6 +327,11 @@ def api_get_project(project_id: str) -> dict[str, Any]:
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     data = load_project_json(project_dir)
+    from modules.ai_director import public_recommend_note
+
+    notes = [public_recommend_note(note) for note in list(data.get("notes") or [])]
+    if notes != list(data.get("notes") or []):
+        data["notes"] = notes
     save_project_json(project_dir, data)
     return data
 
@@ -635,6 +641,81 @@ def api_cut_file(project_id: str, filename: str) -> FileResponse:
     return FileResponse(path, media_type="video/mp4", filename=name)
 
 
+@app.get("/ui/photo-folder")
+def api_photo_folder_status(request: Request) -> dict[str, Any]:
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 사진 폴더를 볼 수 있습니다.")
+    return folder_status()
+
+
+@app.post("/ui/photo-folder")
+def api_photo_folder_set(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 사진 폴더를 고를 수 있습니다.")
+    try:
+        return set_photo_folder(str(payload.get("path") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/ui/photo-folder/preview/{filename}")
+def api_photo_folder_preview(filename: str, request: Request) -> FileResponse:
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 사진 폴더를 볼 수 있습니다.")
+    try:
+        path = preview_path(filename)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(path)
+
+
+@app.post("/ui/mac-projects-from-folder")
+def api_mac_projects_from_folder(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """세부 모드: 고른 폴더에서 필요한 사진만 프로젝트로 만듭니다."""
+    from server.storyboard import save_storyboard
+
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 사진 폴더를 쓸 수 있습니다.")
+    try:
+        photo_paths = selected_photo_paths(list(payload.get("names") or []))
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    folder_name = str(payload.get("folder_name") or folder_status().get("name") or "")
+    name = str(payload.get("name") or "")
+    preset = str(payload.get("preset") or "따뜻한 필름")
+    aspect = str(payload.get("aspect") or "16:9")
+    project_dir = create_project(name, photo_paths, None, folder_name=folder_name)
+    save_storyboard(
+        project_dir,
+        {
+            "preset": preset,
+            "aspect": aspect,
+            "cards": [],
+            "cinematic_auto": True,
+            "intro_title": name or "",
+        },
+    )
+    data = load_project_json(project_dir)
+    return {"project_id": project_dir.name, "project": data}
+
+
+@app.post("/projects/{project_id}/join")
+def api_join(project_id: str) -> dict[str, Any]:
+    """세부 모드: 사진별 컷을 이어 긴 영상을 만듭니다."""
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    try:
+        return start_join_job(project_id, project_dir)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/projects/{project_id}/render")
 def api_render(project_id: str) -> dict[str, Any]:
     try:
@@ -906,6 +987,11 @@ if DIST_DIR.is_dir():
 def run() -> None:
     """python -m server.main 으로 서버를 켤 때 사용합니다."""
     import uvicorn
+
+    from scripts.ensure_gemini_module import main as ensure_gemini_module
+
+    # 모듈이 없어도 화면은 켭니다. 앱을 다시 열 때 설치를 시도합니다.
+    ensure_gemini_module()
 
     personal = os.getenv("SMARTPIC_PERSONAL", "").strip() in {"1", "true", "yes", "on"}
     default_host = "0.0.0.0" if personal else "127.0.0.1"

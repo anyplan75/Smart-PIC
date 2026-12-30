@@ -263,15 +263,14 @@ def _apply_titles_and_letterbox(
     src: Path,
     dst: Path,
     title_png: Path,
-    outro_png: Path,
+    outro_png: Path | None,
     aspect: str,
     duration: float,
 ) -> None:
-    """21:9 여백과 도입 제목, 마무리 자막을 올립니다."""
+    """21:9 여백과 도입 제목을 올립니다. 마무리 문구가 있을 때만 끝에 자막을 넣습니다."""
     intro_end = min(3.0, max(1.2, duration * 0.12))
     outro_start = max(0.0, duration - min(3.0, max(1.2, duration * 0.12)))
     filters = []
-    # 입력이 3개: 영상, 제목 그림, 자막 그림
     canvas_w, canvas_h = final_canvas(aspect)
     if aspect == "21:9":
         # 영화처럼 위아래 검은 여백을 넣어 16:9 화면 안에 21:9를 둡니다.
@@ -284,9 +283,12 @@ def _apply_titles_and_letterbox(
     filters.append(
         f"[base][1:v]overlay=0:0:enable='between(t,0,{intro_end:.3f})'[titled]"
     )
-    filters.append(
-        f"[titled][2:v]overlay=0:0:enable='between(t,{outro_start:.3f},{duration:.3f})'[vout]"
-    )
+    if outro_png is not None:
+        filters.append(
+            f"[titled][2:v]overlay=0:0:enable='between(t,{outro_start:.3f},{duration:.3f})'[vout]"
+        )
+    else:
+        filters.append("[titled]copy[vout]")
     cmd = [
         "ffmpeg",
         "-y",
@@ -294,8 +296,10 @@ def _apply_titles_and_letterbox(
         str(src),
         "-i",
         str(title_png),
-        "-i",
-        str(outro_png),
+    ]
+    if outro_png is not None:
+        cmd.extend(["-i", str(outro_png)])
+    cmd.extend([
         "-filter_complex",
         ";".join(filters),
         "-map",
@@ -314,7 +318,7 @@ def _apply_titles_and_letterbox(
         "-color_trc",
         "bt709",
         str(dst),
-    ]
+    ])
     _run(cmd)
     _ = canvas_h  # 화면 높이 설명용. 실제 값은 필터 안에 있습니다.
 
@@ -462,12 +466,14 @@ def pass2_assemble(project_dir: Path, preset_name: str | None = None) -> dict[st
 
     # 제목 그림은 최종 화면 크기에 맞춥니다. 21:9는 여백을 포함한 1920x1080입니다.
     title_png = output_dir / "title.png"
-    outro_png = output_dir / "outro.png"
     story = data.get("storyboard") or {}
     title_text = str(story.get("intro_title") or data.get("name") or "SmartPIC")
-    outro_text = str(story.get("outro_text") or "Smart-PIC")
+    outro_text = str(story.get("outro_text") or "").strip()
     _make_title_png(title_png, title_text, canvas_w, canvas_h, 0.18)
-    _make_title_png(outro_png, outro_text, canvas_w, canvas_h, 0.82)
+    outro_png = None
+    if outro_text:
+        outro_png = output_dir / "outro.png"
+        _make_title_png(outro_png, outro_text, canvas_w, canvas_h, 0.82)
     _apply_titles_and_letterbox(assembled, titled, title_png, outro_png, aspect, assembled_duration)
 
     music_duration = float((data.get("audio") or {}).get("duration_sec") or assembled_duration)

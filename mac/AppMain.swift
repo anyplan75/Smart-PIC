@@ -69,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var refreshTimer: Timer?
     private var scopedRoot: URL?
     private var scopedSaveDir: URL?
+    private var scopedPhotoDir: URL?
     private var saveDirFD: Int32 = -1
     private var projectRootURL: URL?
     private let port = 8765
@@ -205,6 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         scopedRoot?.stopAccessingSecurityScopedResource()
         scopedSaveDir?.stopAccessingSecurityScopedResource()
+        scopedPhotoDir?.stopAccessingSecurityScopedResource()
         if saveDirFD >= 0 {
             close(saveDirFD)
             saveDirFD = -1
@@ -219,6 +221,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         if action == "chooseCutSaveFolder" {
             chooseCutSaveFolder()
+        } else if action == "choosePhotoFolder" {
+            choosePhotoFolder()
         } else if action == "copyCuts", let projectId = body["projectId"] as? String {
             copyProjectCuts(projectId: projectId)
         }
@@ -340,6 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
 
         ensureUiBuilt(root: root)
+        ensureGeminiModule(root: root, python: python)
         ensureSavePermission(allowPrompt: true)
 
         if !serverIsHealthy() {
@@ -370,6 +375,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             } else {
                 self.rootView?.statusLabel.stringValue = "서버가 응답하지 않습니다. 잠시 뒤 앱을 다시 열어 주세요."
             }
+        }
+    }
+
+    private func ensureGeminiModule(root: URL, python: URL) {
+        let script = root.appendingPathComponent("scripts/ensure_gemini_module.py")
+        guard FileManager.default.isReadableFile(atPath: script.path) else { return }
+        let process = Process()
+        process.executableURL = python
+        process.arguments = [script.path]
+        process.currentDirectoryURL = root
+        process.environment = guiEnvironment()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            return
         }
     }
 
@@ -612,6 +635,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     private func postCutSaveDir(_ path: String) {
         guard let url = URL(string: "http://127.0.0.1:\(port)/ui/cut-save") else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["path": path])
+        let semaphore = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: request) { _, _, _ in
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 5)
+    }
+
+    private func choosePhotoFolder() {
+        DispatchQueue.main.async {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.allowsMultipleSelection = false
+            panel.message = "긴 영상에 쓸 사진 폴더를 고르세요."
+            panel.prompt = "이 폴더 사용"
+            panel.directoryURL = self.scopedPhotoDir ?? self.realHome().appendingPathComponent("Pictures", isDirectory: true)
+            panel.begin { result in
+                guard result == .OK, let chosen = panel.url else { return }
+                self.scopedPhotoDir?.stopAccessingSecurityScopedResource()
+                _ = chosen.startAccessingSecurityScopedResource()
+                self.scopedPhotoDir = chosen
+                DispatchQueue.global(qos: .userInitiated).async {
+                    self.postPhotoFolder(chosen.path)
+                    DispatchQueue.main.async {
+                        self.webView?.evaluateJavaScript("window.dispatchEvent(new Event('smartpic-photo-folder'))", completionHandler: nil)
+                    }
+                }
+            }
+        }
+    }
+
+    private func postPhotoFolder(_ path: String) {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/ui/photo-folder") else { return }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
