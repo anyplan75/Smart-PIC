@@ -98,17 +98,22 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
         except (TypeError, ValueError):
             duration = 3.0
         duration = max(0.8, min(12.0, duration))
-        cards.append(
-            {
-                "photo": name,
-                "mode": mode,
-                "intensity": intensity,
-                "camera": camera,
-                "camera_family": camera_family(camera),
-                "handheld": handheld,
-                "duration": round(duration, 2),
-            }
-        )
+        saved_card = {
+            "photo": name,
+            "mode": mode,
+            "intensity": intensity,
+            "camera": camera,
+            "camera_family": camera_family(camera),
+            "handheld": handheld,
+            "duration": round(duration, 2),
+        }
+        recommended_camera = str(card.get("recommended_camera") or "")
+        recommended_mode = str(card.get("recommended_mode") or "")
+        if recommended_camera:
+            saved_card["recommended_camera"] = normalize_camera(recommended_camera)
+        if recommended_mode in {"2d", "25d", "ai"}:
+            saved_card["recommended_mode"] = recommended_mode
+        cards.append(saved_card)
         ordered_photos.append(by_name[name])
         seen.add(name)
     for photo in photos:
@@ -132,7 +137,6 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
         preset = "따뜻한 필름"
     aspect = normalize_aspect(payload.get("aspect") or (data.get("storyboard") or {}).get("aspect"))
     intro_title = str(payload.get("intro_title") if payload.get("intro_title") is not None else (data.get("storyboard") or {}).get("intro_title") or data.get("name") or "")
-    outro_text = str(payload.get("outro_text") if payload.get("outro_text") is not None else (data.get("storyboard") or {}).get("outro_text") or "함께해 주셔서 고맙습니다")
     fit = str(payload.get("fit") or (data.get("storyboard") or {}).get("fit") or "crop")
     if fit not in {"crop", "blur_pillar"}:
         fit = "crop"
@@ -150,7 +154,6 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
         "aspect": aspect,
         "fit": fit,
         "intro_title": intro_title,
-        "outro_text": outro_text,
         "inpaint": str(payload.get("inpaint") or "opencv"),
         "virtual_focus": bool(payload.get("virtual_focus")),
         "cards": cards,

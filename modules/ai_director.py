@@ -2,7 +2,7 @@
 전처리 사진을 보고 촬영 기법과 방식을 추천합니다.
 
 빠른 Flash 모델만 씁니다. 유료 영상 생성은 여기서 하지 않습니다.
-사진마다 촬영 기법 1가지, 2D/2.5D/AI 중 방식, 짧은 도입 제목과 마무리 문구를
+사진마다 촬영 기법 1가지, 2D/2.5D/AI 중 방식, 짧은 도입 제목을
 project.json 에 기록합니다. AI 생성은 핵심 컷만 고릅니다.
 """
 
@@ -107,6 +107,8 @@ def recommend_project(project_dir: Path) -> dict[str, Any]:
                 "camera": camera,
                 "camera_family": camera_family(camera),
                 "mode": mode,
+                "recommended_camera": camera,
+                "recommended_mode": mode,
                 "intensity": card.get("intensity") or "보통",
                 "duration": card.get("duration") or 3.0,
                 "handheld": bool(card.get("handheld")),
@@ -114,7 +116,6 @@ def recommend_project(project_dir: Path) -> dict[str, Any]:
         )
 
     intro = str(advice.get("intro_title") or story.get("intro_title") or data.get("name") or "").strip()
-    outro = str(advice.get("outro_text") or story.get("outro_text") or "함께해 주셔서 고맙습니다").strip()
     from server.storyboard import save_storyboard
 
     saved = save_storyboard(
@@ -124,7 +125,6 @@ def recommend_project(project_dir: Path) -> dict[str, Any]:
             "aspect": story.get("aspect") or "16:9",
             "cards": next_cards,
             "intro_title": intro[:40],
-            "outro_text": outro[:60],
             "budget_krw": story.get("budget_krw"),
             "cinematic_auto": False,
             "lock_durations": True,
@@ -155,10 +155,10 @@ def _ask_flash(project_dir: Path, photos: list[dict[str, Any]]) -> dict[str, Any
             "사진마다 촬영 기법 하나와 방식 하나를 고르세요. "
             "촬영 기법은 dolly_in, dolly_out, truck_left, truck_right, pan, tilt, arc, crane_up, crane_down 중 하나입니다. "
             "방식은 2d, 25d, ai 중 하나입니다. AI는 가장 중요한 컷만 최대 2장입니다. "
-            "짧은 한국어 도입 제목과 마무리 문구도 지으세요. "
+            "짧은 한국어 도입 제목도 지으세요. "
             "JSON만 답하세요. 형식: "
             '{"photos":[{"photo":"파일이름","camera":"pan","mode":"2d"}],'
-            '"intro_title":"제목","outro_text":"문구"}'
+            '"intro_title":"제목"}'
         )
     ]
     for photo in photos:

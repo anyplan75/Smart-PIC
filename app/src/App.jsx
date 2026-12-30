@@ -3,6 +3,7 @@ import { apiFetch, apiUrl } from "./api.js";
 
 const PRESETS = ["따뜻한 필름", "웅장한 회고", "차분한 다큐"];
 const ASPECTS = ["21:9", "16:9", "9:16"];
+const MODE_LABELS = { "2d": "2D", "25d": "2.5D", ai: "AI" };
 const CAMERAS = [
   { id: "dolly_in", label: "돌리 인" },
   { id: "dolly_out", label: "돌리 아웃" },
@@ -54,6 +55,22 @@ function initialMode() {
   return readQuery().get("mode") === "detail" ? "detail" : "easy";
 }
 
+function cameraLabel(id) {
+  return CAMERAS.find((item) => item.id === id)?.label || "돌리 인";
+}
+
+function modeLabel(id) {
+  return MODE_LABELS[id] || "2D";
+}
+
+function recommendationText(card) {
+  if (!card) return "";
+  const camera = card.recommended_camera || card.camera || "dolly_in";
+  const mode = card.recommended_mode || card.mode || "2d";
+  if (!card.recommended_camera && !card.recommended_mode) return "";
+  return `추천: ${cameraLabel(camera)} · ${modeLabel(mode)}`;
+}
+
 function localCard(file, index) {
   return {
     photo: file.name,
@@ -97,6 +114,7 @@ export default function App() {
   const aiCount = cards.filter((card) => (card.mode || "2d") === "ai").length;
   const estimatedKrw = Number(project?.storyboard?.cost?.estimated_krw || 0);
   const overBudget = aiCount > 0 && estimatedKrw > Number(budgetKrw || 0);
+  const recommendNotes = (project?.notes || []).filter((note) => String(note).includes("추천"));
 
   const progressText = useMemo(() => {
     if (!job) return "사진을 올리는 중";
@@ -201,7 +219,6 @@ export default function App() {
         lock_durations: true,
         budget_krw: budgetKrw,
         intro_title: project?.storyboard?.intro_title,
-        outro_text: project?.storyboard?.outro_text,
       }),
     });
     if (!response.ok) throw new Error(await readError(response));
@@ -438,7 +455,8 @@ export default function App() {
         <div>
           <strong>{index + 1}. {card.photo}</strong>
           <p className="note">이 사진 한 장의 촬영 컷입니다. 다른 사진과 이어 붙이지 않습니다.</p>
-          {detail && (
+          {recommendationText(card) && <p className="note">{recommendationText(card)}. 아래에서 바꿀 수 있습니다.</p>}
+          {(detail || card.recommended_mode) && (
             <>
               <label>움직임</label>
               <div className="chips compact">
@@ -569,6 +587,9 @@ export default function App() {
                 {cards.length ? `${cards.length}장 · 사진마다 효과와 설정을 고릅니다.` : "아직 사진이 없습니다."}
               </div>
             </div>
+            {recommendNotes.map((note) => (
+              <p className="note" key={note}>{note}</p>
+            ))}
 
             {cards.length > 0 && (
               <div className="photo-list">
@@ -581,6 +602,7 @@ export default function App() {
                   >
                     {cardImage(card) ? <img src={cardImage(card)} alt="" /> : <div className="thumb" />}
                     <span>{index + 1}</span>
+                    {recommendationText(card) && <small>{cameraLabel(card.recommended_camera || card.camera)} · {modeLabel(card.recommended_mode || card.mode)}</small>}
                   </button>
                 ))}
               </div>
@@ -594,9 +616,6 @@ export default function App() {
                 <p className="meta">AI 컷 {aiCount}장 · 예상 {estimatedKrw.toLocaleString("ko-KR")}원 · 예산 상한 {Number(budgetKrw || 0).toLocaleString("ko-KR")}원</p>
                 {project?.storyboard?.intro_title && (
                   <p className="note">도입 제목: {project.storyboard.intro_title}</p>
-                )}
-                {project?.storyboard?.outro_text && (
-                  <p className="note">마무리 문구: {project.storyboard.outro_text}</p>
                 )}
                 {aiStatus?.note && <p className="note">{aiStatus.note}</p>}
                 <label>예산 상한(원)</label>
@@ -645,12 +664,12 @@ export default function App() {
             </div>
             <div className="row">
               <button className="ghost" onClick={resetHome}>처음으로</button>
-              <button onClick={() => startCuts([selected])} disabled={busy || !cards.length || overBudget}>
+              <button onClick={() => startCuts([selected])} disabled={busy || !serverCards.length || overBudget}>
                 이 사진 촬영 컷 만들기
               </button>
               {cards.length > 1 && (
-                <button className="ghost" onClick={() => startCuts(null)} disabled={busy || !cards.length || overBudget}>
-                  넣은 사진 모두 각각 만들기
+                <button className="ghost" onClick={() => startCuts(null)} disabled={busy || !serverCards.length || overBudget}>
+                  추천대로 모두 각각 만들기
                 </button>
               )}
             </div>

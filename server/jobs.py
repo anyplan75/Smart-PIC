@@ -123,7 +123,6 @@ def _ensure_cards(project_dir: Path) -> dict[str, Any]:
             "cards": default_cards(photos, auto_camera=True),
             "cinematic_auto": True,
             "intro_title": story.get("intro_title") or data.get("name") or "",
-            "outro_text": story.get("outro_text") or "함께해 주셔서 고맙습니다",
         },
     )
 
@@ -457,7 +456,7 @@ def _run_cut_job(project_id: str, project_dir: Path, indexes: list[int] | None) 
         photos = list(data.get("photos") or [])
         cards = list(story.get("cards") or [])
         if not cards:
-            cards = default_cards(photos, auto_camera=True)
+            raise RuntimeError("사진을 분석한 뒤에 촬영 컷을 만들 수 있습니다.")
         data = save_storyboard(
             project_dir,
             {
@@ -527,6 +526,8 @@ def start_cut_job(project_id: str, project_dir: Path, indexes: list[int] | None 
     data = load_project_json(project_dir)
     story = data.get("storyboard") or {}
     cards = list(story.get("cards") or [])
+    if not cards:
+        raise RuntimeError("사진을 분석한 뒤에 촬영 컷을 만들 수 있습니다.")
     chosen_cards = cards
     if indexes is not None:
         chosen_cards = [cards[i] for i in indexes if 0 <= i < len(cards)]

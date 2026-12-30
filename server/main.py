@@ -248,7 +248,6 @@ def _prepare_ui_project(project_dir: Path, preset: str, aspect: str) -> dict[str
             "aspect": aspect,
             "cards": default_cards(list(data.get("photos") or [])),
             "intro_title": data.get("name") or "",
-            "outro_text": "함께해 주셔서 고맙습니다",
         },
     )
 
@@ -324,7 +323,9 @@ def api_get_project(project_id: str) -> dict[str, Any]:
         project_dir = resolve_project(project_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return load_project_json(project_dir)
+    data = load_project_json(project_dir)
+    save_project_json(project_dir, data)
+    return data
 
 
 @app.post("/projects")
@@ -379,7 +380,6 @@ async def api_ui_mac_projects(
             "cards": [],
             "cinematic_auto": str(cinematic_auto).lower() in {"1", "true", "yes", "on"},
             "intro_title": name or "",
-            "outro_text": "함께해 주셔서 고맙습니다",
         },
     )
     data = load_project_json(project_dir)

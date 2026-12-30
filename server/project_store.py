@@ -163,14 +163,23 @@ def project_json_path(project_dir: Path) -> Path:
     return project_dir / "project.json"
 
 
+def _drop_outro_text(data: dict[str, Any]) -> dict[str, Any]:
+    """맥 앱은 마무리 문구를 쓰지 않습니다. 예전 기록에 남아 있으면 지웁니다."""
+    story = data.get("storyboard")
+    if isinstance(story, dict):
+        story.pop("outro_text", None)
+    return data
+
+
 def load_project_json(project_dir: Path) -> dict[str, Any]:
     path = project_json_path(project_dir)
     with path.open("r", encoding="utf-8") as handle:
-        return json.load(handle)
+        return _drop_outro_text(json.load(handle))
 
 
 def save_project_json(project_dir: Path, data: dict[str, Any]) -> None:
     data["updated_at"] = now_iso()
+    _drop_outro_text(data)
     path = project_json_path(project_dir)
     with path.open("w", encoding="utf-8") as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
