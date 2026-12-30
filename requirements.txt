@@ -1,7 +1,7 @@
 # Smart-PIC 백엔드 의존성 (Python 3.12, Apple Silicon)
 # 2.5D 깊이 모델: PyTorch MPS + Transformers. 가중치는 cache/ 에만 받습니다.
-# LaMa(simple-lama-inpainting)는 numpy/pillow를 깨뜨려 기본 설치에 넣지 않습니다.
-# LaMa가 없으면 OpenCV 인페인팅으로 되돌립니다.
+# LaMa(simple-lama-inpainting)는 numpy/pillow를 깨뜨려 메인 .venv 에 넣지 않습니다.
+# LaMa 가중치는 cache/lama/big-lama.pt 에만 둡니다. 없으면 OpenCV 인페인팅으로 되돌립니다.
 fastapi==0.170.4
 uvicorn==0.58.0
 pillow==13.0.0

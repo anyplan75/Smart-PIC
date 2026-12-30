@@ -30,6 +30,10 @@ python3.12 -m venv .venv
 # 2.5D: 앞은 빠르게, 뒤는 천천히 움직이는 컷
 .venv/bin/python -m server.cli motion --project 프로젝트폴더이름 --mode 25d --inpaint opencv --virtual-focus
 
+# 고품질 빈틈 메우기(LaMa). 메인 numpy/pillow/torch 는 바꾸지 않습니다.
+.venv/bin/python scripts/fetch_lama.py
+.venv/bin/python -m server.cli motion --project 프로젝트폴더이름 --mode 25d --inpaint lama --virtual-focus
+
 # 서버를 켭니다
 .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
 
@@ -41,6 +45,7 @@ python3.12 -m venv .venv
 
 2.5D는 16GB 맥에서 소형 깊이 모델을 기본으로 씁니다.
 이미 만든 컷은 다시 만들지 않습니다.
-LaMa가 이 맥에 없으면 앱이 멈추지 않고 OpenCV로 빈틈을 메웁니다.
+LaMa 가중치가 있으면 `--inpaint lama`로 빈틈을 메웁니다.
+가중치가 없거나 실행이 실패하면 앱이 멈추지 않고 OpenCV로 되돌립니다.
 
 자세한 폴더 설명은 `전체구조안내서.md`를 보세요.

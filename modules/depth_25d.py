@@ -29,6 +29,8 @@ from server.project_store import ROOT_DIR, load_project_json, save_project_json
 
 # 모델 가중치는 git 에 넣지 않고 이 캐시 폴더에만 둡니다.
 CACHE_DIR = ROOT_DIR / "cache" / "hf"
+LAMA_DIR = ROOT_DIR / "cache" / "lama"
+LAMA_MODEL_PATH = LAMA_DIR / "big-lama.pt"
 os.environ.setdefault("HF_HOME", str(CACHE_DIR))
 os.environ.setdefault("HUGGINGFACE_HUB_CACHE", str(CACHE_DIR / "hub"))
 
@@ -78,10 +80,40 @@ def choose_depth_model(requested: str | None) -> tuple[str, str]:
     return "small", "16GB 맥의 기본값으로 소형 모델을 씁니다."
 
 
+def _lama_model_path() -> Path:
+    """LaMa 가중치 위치. 환경 변수 LAMA_MODEL 이 있으면 그 경로를 씁니다."""
+    override = os.environ.get("LAMA_MODEL", "").strip()
+    if override:
+        return Path(override)
+    return LAMA_MODEL_PATH
+
+
+def _jit_load(model_path: Path, map_location: str):
+    """
+    TorchScript 모델을 불러옵니다.
+    PyTorch 2.16 은 공개 torch.jit.load 를 없앴지만, 내부 불러오기는 남아 있습니다.
+    """
+    import torch
+
+    load_fn = getattr(torch.jit, "load", None)
+    if load_fn is None:
+        from torch.jit._serialization import load as load_fn
+    return load_fn(str(model_path), map_location=map_location)
+
+
 def lama_status() -> tuple[bool, str]:
     """LaMa 를 불러올 수 있는지 확인합니다. 실패해도 예외를 밖으로 던지지 않습니다."""
+    model_path = _lama_model_path()
+    if not model_path.is_file() or model_path.stat().st_size < 1_000_000:
+        return False, (
+            "LaMa 가중치 파일이 없습니다. "
+            f"필요한 위치: {model_path}. OpenCV 인페인팅으로 되돌립니다."
+        )
     try:
-        from simple_lama_inpainting import SimpleLama  # noqa: F401
+        import torch
+
+        if getattr(torch.jit, "load", None) is None:
+            from torch.jit._serialization import load as _unused  # noqa: F401
     except Exception as exc:
         return False, (
             "LaMa 를 이 맥에서 불러오지 못했습니다. "
@@ -169,15 +201,56 @@ def _inpaint_opencv(image: np.ndarray, hole_mask: np.ndarray) -> np.ndarray:
     return cv2.inpaint(image, mask, 3, cv2.INPAINT_TELEA)
 
 
+def _ceil_modulo(value: int, mod: int) -> int:
+    if value % mod == 0:
+        return value
+    return (value // mod + 1) * mod
+
+
+def _pad_chw(image: np.ndarray, mod: int = 8) -> np.ndarray:
+    """LaMa 가 요구하는 8의 배수 크기로 가장자리를 늘립니다."""
+    _channels, height, width = image.shape
+    out_h = _ceil_modulo(height, mod)
+    out_w = _ceil_modulo(width, mod)
+    return np.pad(image, ((0, 0), (0, out_h - height), (0, out_w - width)), mode="symmetric")
+
+
 def _inpaint_lama(image: np.ndarray, hole_mask: np.ndarray) -> np.ndarray:
-    """LaMa 고품질 인페인팅. 실패하면 호출한 쪽에서 OpenCV 로 되돌립니다."""
-    from simple_lama_inpainting import SimpleLama
+    """
+    LaMa 고품질 인페인팅. 실패하면 호출한 쪽에서 OpenCV 로 되돌립니다.
+    메인 가상환경의 numpy/pillow/torch 버전은 바꾸지 않습니다.
+    """
+    import torch
+
+    model_path = _lama_model_path()
+    if not model_path.is_file():
+        raise FileNotFoundError(str(model_path))
 
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     mask = (hole_mask > 0).astype(np.uint8) * 255
-    lama = SimpleLama()
-    result = lama(Image.fromarray(rgb), Image.fromarray(mask))
-    out = np.array(result.convert("RGB"))
+    height, width = rgb.shape[:2]
+
+    chw = np.transpose(rgb, (2, 0, 1)).astype(np.float32) / 255.0
+    mask_chw = mask[np.newaxis, ...].astype(np.float32) / 255.0
+    chw = _pad_chw(chw, 8)
+    mask_chw = _pad_chw(mask_chw, 8)
+
+    # 맥에서는 CUDA 가 없으므로 CPU 로 돌려 MPS 깊이 모델과 메모리를 나눕니다.
+    device = torch.device("cpu")
+    model = _jit_load(model_path, "cpu")
+    model.eval()
+    try:
+        image_t = torch.from_numpy(chw).unsqueeze(0).to(device)
+        mask_t = torch.from_numpy(mask_chw).unsqueeze(0).to(device)
+        mask_t = (mask_t > 0).to(dtype=image_t.dtype)
+        with torch.inference_mode():
+            inpainted = model(image_t, mask_t)
+        out = inpainted[0].permute(1, 2, 0).detach().cpu().numpy()
+        out = np.clip(out * 255, 0, 255).astype(np.uint8)
+        out = out[:height, :width]
+    finally:
+        del model
+        _release_memory()
     return cv2.cvtColor(out, cv2.COLOR_RGB2BGR)
 
 
@@ -331,6 +404,7 @@ def _clip_reusable(
     width: int,
     height: int,
     virtual_focus: bool,
+    inpaint_mode: str,
 ) -> bool:
     """이미 만든 2.5D 컷이 있고 설정이 같으면 다시 만들지 않습니다."""
     if previous is None or not clip_path.is_file():
@@ -344,6 +418,8 @@ def _clip_reusable(
     if int(previous.get("height") or 0) not in {0, height}:
         return False
     if bool(previous.get("virtual_focus")) != bool(virtual_focus):
+        return False
+    if str(previous.get("inpaint") or "") != str(inpaint_mode):
         return False
     return clip_path.stat().st_size > 1000
 
@@ -404,7 +480,10 @@ def render_project_clips_25d(
             out_name = f"clip_{index:03d}.mp4"
             clip_path = clips_dir / out_name
             prev = previous_clips.get(out_name)
-            if reuse and _clip_reusable(clip_path, prev, photo_name, width, height, virtual_focus):
+            wanted_inpaint = requested_inpaint if lama_ok or requested_inpaint != "lama" else "opencv"
+            if reuse and _clip_reusable(
+                clip_path, prev, photo_name, width, height, virtual_focus, wanted_inpaint
+            ):
                 info = dict(prev or {})
                 info["reused"] = True
                 rendered.append(info)
@@ -482,6 +561,14 @@ def render_project_clips_25d(
     data["video"] = video
     data["status"] = "motion"
     notes.append(size_note)
+    # 이전 실행에서 LaMa 가 실패했던 안내는, 이번에 성공하면 지웁니다.
+    if lama_ok and any(item.get("inpaint") == "lama" for item in rendered):
+        notes = [
+            note
+            for note in notes
+            if "OpenCV 인페인팅으로 되돌립니다" not in str(note)
+        ]
+        notes.append(lama_note)
     data["notes"] = _unique(notes)
     save_project_json(project_dir, data)
     return data

@@ -17,6 +17,8 @@ python3.12 -m venv .venv
 .venv/bin/python -m server.cli video --project 프로젝트폴더이름 --preset "따뜻한 필름" --fit blur_pillar
 .venv/bin/python -m server.cli video --project 프로젝트폴더이름 --preset "웅장한 회고" --fit crop
 .venv/bin/python -m server.cli motion --project 프로젝트폴더이름 --mode 25d --inpaint opencv --virtual-focus
+.venv/bin/python scripts/fetch_lama.py
+.venv/bin/python -m server.cli motion --project 프로젝트폴더이름 --mode 25d --inpaint lama --virtual-focus
 .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
 .venv/bin/python scripts/verify_phase1.py
 .venv/bin/python scripts/verify_phase2.py
@@ -26,6 +28,7 @@ python3.12 -m venv .venv
 기본 `python3`가 3.15이면 위처럼 `python3.12`로 가상환경을 만듭니다. 과학 계산 묶음이 3.15용으로 아직 없을 수 있습니다.
 영상 만들기는 FFmpeg가 필요합니다.
 2.5D는 처음 실행 때 Depth Anything V2 가중치를 `cache/hf`에 받습니다. 이 폴더는 git에 올리지 않습니다.
+LaMa 가중치는 `scripts/fetch_lama.py`로 `cache/lama`에 받습니다. 메인 `.venv`의 numpy, pillow, torch 버전은 바꾸지 않습니다.
 16GB 맥에서는 소형 모델을 기본으로 씁니다.
 
 ## 꼭 지킬 것

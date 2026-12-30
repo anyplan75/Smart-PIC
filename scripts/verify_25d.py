@@ -128,6 +128,8 @@ def main() -> int:
         )
         if clips:
             check.expect(clips[0].get("inpaint") == "opencv", "LaMa 실패 시 OpenCV로 되돌린다")
+    elif clips:
+        check.expect(clips[0].get("inpaint") == "lama", "LaMa가 실제로 빈틈을 메운다")
 
     clip_path = project_dir / "clips" / str(clips[0]["file"]) if clips else project_dir / "clips" / "clip_000.mp4"
     check.expect(clip_path.is_file() and clip_path.stat().st_size > 1000, f"컷 파일: {clip_path}")
@@ -137,7 +139,7 @@ def main() -> int:
         check.expect(str(streams[0].get("avg_frame_rate") or "").startswith("24"), "컷이 24fps이다")
 
     # 두 번째 실행: --mode 를 비워 project.json 의 25d 를 따르고, 컷을 재사용합니다.
-    code = cli_main(["motion", "--project", project_dir.name, "--virtual-focus"])
+    code = cli_main(["motion", "--project", project_dir.name, "--inpaint", "lama", "--virtual-focus"])
     check.expect(code == 0, "2.5D motion을 한 번 더 실행한다")
     data2 = load_project_json(project_dir)
     depth2 = (data2.get("video") or {}).get("depth") or {}
@@ -167,7 +169,7 @@ def main() -> int:
                 "mode": "25d",
                 "preset": "따뜻한 필름",
                 "fit": "crop",
-                "inpaint": "opencv",
+                "inpaint": "lama",
                 "virtual_focus": "true",
             },
             timeout=300.0,
