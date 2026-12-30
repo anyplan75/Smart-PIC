@@ -8,7 +8,7 @@ Smart-PIC FastAPI 서버.
   POST /projects              사진·음악을 올려 프로젝트 생성
   POST /projects/{id}/preprocess
   POST /projects/{id}/analyze
-  POST /projects/{id}/motion
+  POST /projects/{id}/motion     2d 또는 25d 움직임 컷
   POST /projects/{id}/grade     1차 색보정. 체크포인트가 있으면 건너뜀
   POST /projects/{id}/assemble  2차 연결과 final.mp4
   POST /projects/{id}/video     움직임부터 최종 영상까지
@@ -148,12 +148,24 @@ def api_motion(
     project_id: str,
     preset: str = Form("따뜻한 필름"),
     fit: str = Form("crop"),
+    mode: str = Form(""),
+    depth_model: str = Form("small"),
+    inpaint: str = Form("opencv"),
+    virtual_focus: str = Form("false"),
 ) -> dict[str, Any]:
     try:
         project_dir = resolve_project(project_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return run_motion(project_dir, preset_name=preset, fit_mode=fit)
+    return run_motion(
+        project_dir,
+        preset_name=preset,
+        fit_mode=fit,
+        cut_mode=mode,
+        depth_model=depth_model,
+        inpaint_mode=inpaint,
+        virtual_focus=str(virtual_focus).lower() in {"1", "true", "yes", "on"},
+    )
 
 
 @app.post("/projects/{project_id}/grade")
@@ -179,12 +191,24 @@ def api_video(
     project_id: str,
     preset: str = Form("따뜻한 필름"),
     fit: str = Form("crop"),
+    mode: str = Form(""),
+    depth_model: str = Form("small"),
+    inpaint: str = Form("opencv"),
+    virtual_focus: str = Form("false"),
 ) -> dict[str, Any]:
     try:
         project_dir = resolve_project(project_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    data = run_video(project_dir, preset_name=preset, fit_mode=fit)
+    data = run_video(
+        project_dir,
+        preset_name=preset,
+        fit_mode=fit,
+        cut_mode=mode,
+        depth_model=depth_model,
+        inpaint_mode=inpaint,
+        virtual_focus=str(virtual_focus).lower() in {"1", "true", "yes", "on"},
+    )
     data["final_mp4"] = str(project_dir / "output" / "final.mp4")
     return data
 

@@ -226,6 +226,7 @@ def render_project_clips(
     project_dir: Path,
     preset_name: str | None = None,
     fit_mode: str = "crop",
+    reuse: bool = True,
 ) -> dict[str, Any]:
     """
     project.json 의 컷 시간표와 preprocessed 사진으로 clips/ 조각을 만듭니다.
@@ -248,6 +249,11 @@ def render_project_clips(
     clips_dir = project_dir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
     rendered: list[dict[str, Any]] = []
+    previous = {
+        item.get("file"): item
+        for item in ((data.get("video") or {}).get("motion_clips") or [])
+    }
+    previous_mode = (data.get("video") or {}).get("cut_mode") or "2d"
 
     for index, cut in enumerate(cuts):
         photo_name = cut.get("photo")
@@ -264,9 +270,23 @@ def render_project_clips(
         focus_x = float(cut.get("focus_x") if cut.get("focus_x") is not None else photo_info.get("focus_x") or 0.5)
         focus_y = float(cut.get("focus_y") if cut.get("focus_y") is not None else photo_info.get("focus_y") or 0.5)
         out_name = f"clip_{index:03d}.mp4"
+        clip_path = clips_dir / out_name
+        prev = previous.get(out_name)
+        if (
+            reuse
+            and previous_mode == "2d"
+            and clip_path.is_file()
+            and prev
+            and prev.get("photo") == photo_name
+            and prev.get("motion") != "parallax_25d"
+        ):
+            info = dict(prev)
+            info["reused"] = True
+            rendered.append(info)
+            continue
         info = render_clip(
             photo_path,
-            clips_dir / out_name,
+            clip_path,
             duration,
             focus_x,
             focus_y,
@@ -279,11 +299,13 @@ def render_project_clips(
         info["photo"] = photo_name
         info["timeline_start"] = cut.get("start")
         info["timeline_end"] = cut.get("end")
+        info["reused"] = False
         rendered.append(info)
 
     video = dict(data.get("video") or {})
     video["preset"] = preset["name"]
     video["fit_mode"] = fit_mode
+    video["cut_mode"] = "2d"
     video["aspect"] = preset.get("aspect")
     video["width"] = width
     video["height"] = height

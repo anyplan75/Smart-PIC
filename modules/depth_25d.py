@@ -1,0 +1,497 @@
+"""
+깊이 지도로 2.5D 카메라 이동을 만드는 모듈.
+
+하는 일:
+1. Depth Anything V2 로 사진의 앞뒤를 숫자로 된 깊이 지도로 바꿉니다.
+2. 앞쪽(가까운 곳)과 뒤쪽(먼 곳)을 다른 속도로 움직여 입체감을 냅니다.
+3. 앞쪽이 움직이며 생기는 빈틈은 기본으로 OpenCV 인페인팅으로 메웁니다.
+4. 고품질 옵션 LaMa 가 이 맥에서 안 되면 앱을 멈추지 않고 OpenCV 로 되돌립니다.
+
+16GB 맥에서는 소형 모델을 기본으로 씁니다.
+사진 한 장이 끝날 때마다 메모리를 비웁니다.
+"""
+
+from __future__ import annotations
+
+import gc
+import os
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+from PIL import Image
+
+from modules.motion_2d import FPS, ease_in_out
+from modules.presets import get_preset, output_size
+from server.project_store import ROOT_DIR, load_project_json, save_project_json
+
+# 모델 가중치는 git 에 넣지 않고 이 캐시 폴더에만 둡니다.
+CACHE_DIR = ROOT_DIR / "cache" / "hf"
+os.environ.setdefault("HF_HOME", str(CACHE_DIR))
+os.environ.setdefault("HUGGINGFACE_HUB_CACHE", str(CACHE_DIR / "hub"))
+
+MODEL_IDS = {
+    "small": "depth-anything/Depth-Anything-V2-Small-hf",
+    # Depth Anything V2 에는 Medium 이라는 이름이 없고, 중간 크기는 Base 입니다.
+    "medium": "depth-anything/Depth-Anything-V2-Base-hf",
+}
+
+
+def _available_memory_gb() -> float:
+    """맥에서 지금 쓸 수 있는 대략의 메모리(GB)를 읽습니다."""
+    try:
+        raw = subprocess.check_output(["vm_stat"], text=True)
+    except Exception:
+        return 0.0
+    page_size = 16384
+    pages = {"free": 0, "inactive": 0, "speculative": 0}
+    for line in raw.splitlines():
+        if "page size of" in line:
+            digits = "".join(ch for ch in line if ch.isdigit())
+            if digits:
+                page_size = int(digits)
+        for key in pages:
+            if line.lower().startswith(f"pages {key}"):
+                number = "".join(ch for ch in line.split(":")[-1] if ch.isdigit())
+                if number:
+                    pages[key] = int(number)
+    free_bytes = (pages["free"] + pages["inactive"] + pages["speculative"]) * page_size
+    return free_bytes / (1024 ** 3)
+
+
+def choose_depth_model(requested: str | None) -> tuple[str, str]:
+    """
+    기본은 소형입니다.
+    중형은 사용자가 요청했고, 남은 메모리가 충분할 때만 씁니다.
+    """
+    want = (requested or "small").strip().lower()
+    if want in {"base", "중형", "medium"}:
+        free_gb = _available_memory_gb()
+        # 16GB 기계에서 중형은 여유가 있을 때만 올립니다.
+        if free_gb >= 6.0:
+            return "medium", f"남은 메모리 약 {free_gb:.1f}GB 이라 중형(Base) 모델을 씁니다."
+        return "small", (
+            f"중형을 요청했지만 남은 메모리가 약 {free_gb:.1f}GB 이라 소형 모델로 되돌립니다."
+        )
+    return "small", "16GB 맥의 기본값으로 소형 모델을 씁니다."
+
+
+def lama_status() -> tuple[bool, str]:
+    """LaMa 를 불러올 수 있는지 확인합니다. 실패해도 예외를 밖으로 던지지 않습니다."""
+    try:
+        from simple_lama_inpainting import SimpleLama  # noqa: F401
+    except Exception as exc:
+        return False, (
+            "LaMa 를 이 맥에서 불러오지 못했습니다. "
+            f"이유: {type(exc).__name__}. OpenCV 인페인팅으로 되돌립니다."
+        )
+    return True, "LaMa 를 사용할 수 있습니다."
+
+
+def _release_memory() -> None:
+    """사진 한 장 처리 뒤 파이썬·MPS 메모리를 비웁니다."""
+    gc.collect()
+    try:
+        import torch
+
+        if torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+    except Exception:
+        pass
+
+
+class DepthEstimator:
+    """Depth Anything V2 모델을 한 번 올려 여러 장에 재사용합니다."""
+
+    def __init__(self, size: str) -> None:
+        import torch
+        from transformers import AutoImageProcessor, AutoModelForDepthEstimation
+
+        self.size = size
+        self.model_id = MODEL_IDS[size]
+        self.device = "mps" if torch.backends.mps.is_available() else "cpu"
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        self.processor = AutoImageProcessor.from_pretrained(self.model_id)
+        self.model = AutoModelForDepthEstimation.from_pretrained(self.model_id)
+        self.model.to(self.device)
+        self.model.eval()
+        self._torch = torch
+
+    def predict(self, image_bgr: np.ndarray) -> np.ndarray:
+        """0~1 깊이 지도. 1에 가까울수록 카메라에 가깝습니다."""
+        rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+        pil = Image.fromarray(rgb)
+        inputs = self.processor(images=pil, return_tensors="pt")
+        inputs = {key: value.to(self.device) for key, value in inputs.items()}
+        with self._torch.no_grad():
+            output = self.model(**inputs)
+            depth = output.predicted_depth
+        depth = depth.squeeze().detach().float().cpu().numpy()
+        depth = cv2.resize(depth, (image_bgr.shape[1], image_bgr.shape[0]), interpolation=cv2.INTER_CUBIC)
+        d_min = float(depth.min())
+        d_max = float(depth.max())
+        if d_max - d_min < 1e-6:
+            return np.full(depth.shape, 0.5, dtype=np.float32)
+        # Depth Anything 은 값이 클수록 가까운 편입니다.
+        norm = (depth - d_min) / (d_max - d_min)
+        return norm.astype(np.float32)
+
+    def close(self) -> None:
+        try:
+            del self.model
+            del self.processor
+        except Exception:
+            pass
+        _release_memory()
+
+
+def _prepare_canvas(image: np.ndarray, width: int, height: int, focus_x: float, focus_y: float) -> np.ndarray:
+    """사진을 출력 화면 크기에 맞게 피사체 중심으로 채웁니다."""
+    src_h, src_w = image.shape[:2]
+    scale = max(width / float(src_w), height / float(src_h))
+    new_w = max(width, int(round(src_w * scale)))
+    new_h = max(height, int(round(src_h * scale)))
+    resized = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+    cx = int(round(focus_x * new_w))
+    cy = int(round(focus_y * new_h))
+    x = max(0, min(new_w - width, cx - width // 2))
+    y = max(0, min(new_h - height, cy - height // 2))
+    return resized[y : y + height, x : x + width].copy()
+
+
+def _inpaint_opencv(image: np.ndarray, hole_mask: np.ndarray) -> np.ndarray:
+    """작은 빈틈을 OpenCV 로 메웁니다. 움직임이 작을 때 충분합니다."""
+    mask = (hole_mask > 0).astype(np.uint8) * 255
+    if int(mask.max()) == 0:
+        return image
+    return cv2.inpaint(image, mask, 3, cv2.INPAINT_TELEA)
+
+
+def _inpaint_lama(image: np.ndarray, hole_mask: np.ndarray) -> np.ndarray:
+    """LaMa 고품질 인페인팅. 실패하면 호출한 쪽에서 OpenCV 로 되돌립니다."""
+    from simple_lama_inpainting import SimpleLama
+
+    rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    mask = (hole_mask > 0).astype(np.uint8) * 255
+    lama = SimpleLama()
+    result = lama(Image.fromarray(rgb), Image.fromarray(mask))
+    out = np.array(result.convert("RGB"))
+    return cv2.cvtColor(out, cv2.COLOR_RGB2BGR)
+
+
+def _shift_image(image: np.ndarray, dx: float, dy: float) -> np.ndarray:
+    height, width = image.shape[:2]
+    matrix = np.float32([[1, 0, dx], [0, 1, dy]])
+    return cv2.warpAffine(
+        image,
+        matrix,
+        (width, height),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REFLECT,
+    )
+
+
+def _foreground_mask(depth: np.ndarray) -> np.ndarray:
+    """가까운 쪽을 앞쪽(전경)으로 봅니다."""
+    thresh = float(np.quantile(depth, 0.55))
+    mask = (depth >= thresh).astype(np.uint8) * 255
+    kernel = np.ones((5, 5), np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    mask = cv2.GaussianBlur(mask, (7, 7), 0)
+    return mask
+
+
+def render_25d_clip(
+    photo_path: Path,
+    out_path: Path,
+    duration: float,
+    focus_x: float,
+    focus_y: float,
+    width: int,
+    height: int,
+    estimator: DepthEstimator,
+    inpaint_mode: str,
+    virtual_focus: bool,
+) -> dict[str, Any]:
+    """사진 한 장으로 2.5D 컷을 만들고, 끝나면 메모리를 비웁니다."""
+    with Image.open(photo_path) as pil:
+        rgb = np.array(pil.convert("RGB"))
+    image = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    canvas = _prepare_canvas(image, width, height, focus_x, focus_y)
+    depth = estimator.predict(canvas)
+    fg_mask = _foreground_mask(depth)
+    hole = cv2.dilate((fg_mask > 80).astype(np.uint8) * 255, np.ones((9, 9), np.uint8))
+
+    used_inpaint = "opencv"
+    inpaint_note = "기본 OpenCV 인페인팅을 사용했습니다."
+    try:
+        if inpaint_mode == "lama":
+            ok, reason = lama_status()
+            if ok:
+                background = _inpaint_lama(canvas, hole)
+                used_inpaint = "lama"
+                inpaint_note = "LaMa 고품질 인페인팅을 사용했습니다."
+            else:
+                background = _inpaint_opencv(canvas, hole)
+                inpaint_note = reason
+        else:
+            background = _inpaint_opencv(canvas, hole)
+    except Exception as exc:
+        background = _inpaint_opencv(canvas, hole)
+        used_inpaint = "opencv"
+        inpaint_note = (
+            "LaMa 실행이 실패해 OpenCV 인페인팅으로 되돌렸습니다. "
+            f"이유: {type(exc).__name__}"
+        )
+
+    # 초점 위치의 깊이. 가상 초점 흐림에 씁니다.
+    fx = int(np.clip(focus_x, 0, 1) * (width - 1))
+    fy = int(np.clip(focus_y, 0, 1) * (height - 1))
+    focus_depth = float(depth[fy, fx])
+
+    frame_count = max(2, int(round(duration * FPS)))
+    # 장면을 한꺼번에 쌓지 않고 한 장씩 만들어 바로 저장합니다.
+    # 16GB 맥에서 여러 장의 큰 사진을 동시에 올리지 않기 위함입니다.
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "bgr24",
+        "-s",
+        f"{width}x{height}",
+        "-r",
+        str(FPS),
+        "-i",
+        "-",
+        "-an",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-preset",
+        "veryfast",
+        str(out_path),
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    assert proc.stdin is not None
+    try:
+        for i in range(frame_count):
+            t = i / float(frame_count - 1)
+            eased = float(ease_in_out(t))
+            # 앞쪽은 더 많이, 뒤쪽은 조금 움직입니다.
+            travel = (eased - 0.5) * 2.0
+            bg = _shift_image(background, dx=travel * 8.0, dy=travel * 2.0)
+            fg = _shift_image(canvas, dx=travel * 22.0, dy=travel * 5.0)
+            mask = _shift_image(fg_mask, dx=travel * 22.0, dy=travel * 5.0)
+            a = (mask.astype(np.float32) / 255.0)[..., None]
+            if virtual_focus:
+                blur = cv2.GaussianBlur(bg, (0, 0), sigmaX=3.5)
+                depth_shift = _shift_image(depth, dx=travel * 8.0, dy=travel * 2.0)
+                far = np.clip(np.abs(depth_shift - focus_depth) * 1.6, 0.0, 1.0)[..., None]
+                bg = (bg.astype(np.float32) * (1.0 - far) + blur.astype(np.float32) * far).astype(np.uint8)
+            frame = (fg.astype(np.float32) * a + bg.astype(np.float32) * (1.0 - a)).astype(np.uint8)
+            if frame.shape[1] != width or frame.shape[0] != height:
+                frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_LINEAR)
+            proc.stdin.write(np.ascontiguousarray(frame).tobytes())
+            del frame, bg, fg, mask, a
+    finally:
+        proc.stdin.close()
+        stderr = proc.stderr.read() if proc.stderr else b""
+        code = proc.wait()
+    if code != 0:
+        tail = (stderr or b"").decode("utf-8", errors="replace").strip().splitlines()[-4:]
+        extra = (" " + " | ".join(tail)) if tail else ""
+        raise RuntimeError(f"2.5D 컷 영상을 저장하지 못했습니다: {out_path.name}.{extra}")
+
+    info = {
+        "file": out_path.name,
+        "frames": frame_count,
+        "duration": round(frame_count / float(FPS), 3),
+        "motion": "parallax_25d",
+        "inpaint": used_inpaint,
+        "inpaint_note": inpaint_note,
+        "virtual_focus": bool(virtual_focus),
+        "reused": False,
+    }
+    # 사진 한 장이 끝날 때마다 메모리를 비웁니다.
+    del canvas, depth, background, fg_mask, image, rgb
+    _release_memory()
+    return info
+
+
+def _clip_reusable(
+    clip_path: Path,
+    previous: dict[str, Any] | None,
+    photo_name: str,
+    width: int,
+    height: int,
+    virtual_focus: bool,
+) -> bool:
+    """이미 만든 2.5D 컷이 있고 설정이 같으면 다시 만들지 않습니다."""
+    if previous is None or not clip_path.is_file():
+        return False
+    if previous.get("photo") != photo_name:
+        return False
+    if previous.get("motion") != "parallax_25d":
+        return False
+    if int(previous.get("width") or 0) not in {0, width}:
+        return False
+    if int(previous.get("height") or 0) not in {0, height}:
+        return False
+    if bool(previous.get("virtual_focus")) != bool(virtual_focus):
+        return False
+    return clip_path.stat().st_size > 1000
+
+
+def render_project_clips_25d(
+    project_dir: Path,
+    preset_name: str | None = None,
+    fit_mode: str = "crop",
+    depth_model: str | None = None,
+    inpaint_mode: str = "opencv",
+    virtual_focus: bool = False,
+    reuse: bool = True,
+) -> dict[str, Any]:
+    """project.json 컷 시간표로 2.5D clips/ 조각을 만듭니다."""
+    project_dir = Path(project_dir)
+    data = load_project_json(project_dir)
+    photos = {item.get("preprocessed_name"): item for item in (data.get("photos") or [])}
+    cuts = list((data.get("audio") or {}).get("cuts") or [])
+    notes: list[str] = list(data.get("notes") or [])
+    if not cuts:
+        notes.append("컷 시간표가 없어 2.5D 영상을 만들지 못했습니다.")
+        data["notes"] = notes
+        save_project_json(project_dir, data)
+        return data
+
+    preset = get_preset(preset_name or (data.get("video") or {}).get("preset"))
+    width, height = output_size(str(preset.get("aspect") or "16:9"))
+    xfade = float(preset.get("xfade_sec") or 0.6)
+    size, size_note = choose_depth_model(depth_model)
+    lama_ok, lama_note = lama_status()
+    requested_inpaint = "lama" if inpaint_mode == "lama" else "opencv"
+    if requested_inpaint == "lama" and not lama_ok:
+        notes.append(lama_note)
+
+    previous_clips = {
+        item.get("file"): item
+        for item in ((data.get("video") or {}).get("motion_clips") or [])
+    }
+    clips_dir = project_dir / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+
+    estimator: DepthEstimator | None = None
+    rendered: list[dict[str, Any]] = []
+    reused_count = 0
+    processed_count = 0
+
+    try:
+        for index, cut in enumerate(cuts):
+            photo_name = str(cut.get("photo"))
+            photo_info = photos.get(photo_name) or {}
+            photo_path = project_dir / "preprocessed" / photo_name
+            if not photo_path.is_file():
+                notes.append(f"전처리 사진이 없습니다: {photo_name}")
+                continue
+            duration = float(cut.get("duration") or 3.0)
+            if index < len(cuts) - 1:
+                duration += xfade
+            out_name = f"clip_{index:03d}.mp4"
+            clip_path = clips_dir / out_name
+            prev = previous_clips.get(out_name)
+            if reuse and _clip_reusable(clip_path, prev, photo_name, width, height, virtual_focus):
+                info = dict(prev or {})
+                info["reused"] = True
+                rendered.append(info)
+                reused_count += 1
+                continue
+
+            if estimator is None:
+                estimator = DepthEstimator(size)
+            focus_x = float(
+                cut.get("focus_x") if cut.get("focus_x") is not None else photo_info.get("focus_x") or 0.5
+            )
+            focus_y = float(
+                cut.get("focus_y") if cut.get("focus_y") is not None else photo_info.get("focus_y") or 0.5
+            )
+            info = render_25d_clip(
+                photo_path,
+                clip_path,
+                duration,
+                focus_x,
+                focus_y,
+                width,
+                height,
+                estimator,
+                requested_inpaint,
+                virtual_focus,
+            )
+            info["index"] = index
+            info["photo"] = photo_name
+            info["width"] = width
+            info["height"] = height
+            info["timeline_start"] = cut.get("start")
+            info["timeline_end"] = cut.get("end")
+            info["fit_mode"] = fit_mode
+            rendered.append(info)
+            processed_count += 1
+            if info.get("inpaint_note") and info.get("inpaint") != "lama" and requested_inpaint == "lama":
+                notes.append(str(info["inpaint_note"]))
+    except MemoryError:
+        notes.append("메모리가 부족해 2.5D 처리를 끝내지 못했습니다.")
+        data["notes"] = _unique(notes)
+        save_project_json(project_dir, data)
+        raise
+    finally:
+        if estimator is not None:
+            estimator.close()
+        _release_memory()
+
+    video = dict(data.get("video") or {})
+    video["preset"] = preset["name"]
+    video["fit_mode"] = fit_mode
+    video["cut_mode"] = "25d"
+    video["aspect"] = preset.get("aspect")
+    video["width"] = width
+    video["height"] = height
+    video["fps"] = FPS
+    video["xfade_sec"] = xfade
+    video["transition"] = preset.get("transition")
+    video["motion_clips"] = rendered
+    video["depth"] = {
+        "model_size": size,
+        "model_id": MODEL_IDS[size],
+        "model_note": size_note,
+        "device": "mps",
+        "inpaint_requested": requested_inpaint,
+        "lama_available": lama_ok,
+        "lama_note": lama_note,
+        "virtual_focus": bool(virtual_focus),
+        "reused": reused_count,
+        "processed": processed_count,
+    }
+    # 컷이 새로 만들어졌으면 색보정을 다시 해야 합니다.
+    if processed_count:
+        video["pass1"] = {"done": False, "clips": {}}
+        video["pass2"] = {"done": False}
+    data["video"] = video
+    data["status"] = "motion"
+    notes.append(size_note)
+    data["notes"] = _unique(notes)
+    save_project_json(project_dir, data)
+    return data
+
+
+def _unique(notes: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for note in notes:
+        if note and note not in seen:
+            seen.add(note)
+            result.append(note)
+    return result
