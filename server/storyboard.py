@@ -9,19 +9,37 @@ from typing import Any
 
 from modules.ai_bridge import DEFAULT_BUDGET_KRW, ai_status, estimate_storyboard_cost
 from modules.audio_analyzer import analyze_project
+from modules.camera_moves import apply_card_durations, camera_family, normalize_camera, pick_auto_camera
 from modules.presets import list_preset_names, normalize_aspect
 from server.project_store import load_project_json, save_project_json
 
 
-def default_cards(photos: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def default_cards(photos: list[dict[str, Any]], auto_camera: bool = True) -> list[dict[str, Any]]:
     cards = []
-    for photo in photos:
+    for index, photo in enumerate(photos):
         name = photo.get("preprocessed_name") or photo.get("raw_name")
+        focus_x = float(photo.get("focus_x") or 0.5)
+        focus_y = float(photo.get("focus_y") or 0.5)
+        camera = (
+            pick_auto_camera(
+                index,
+                int(photo.get("width") or 1),
+                int(photo.get("height") or 1),
+                focus_x,
+                focus_y,
+                str(photo.get("focus_method") or "") == "face",
+            )
+            if auto_camera
+            else "dolly_in"
+        )
         cards.append(
             {
                 "photo": name,
                 "mode": "2d",
                 "intensity": "보통",
+                "camera": camera,
+                "handheld": False,
+                "duration": 3.0,
             }
         )
     return cards
@@ -73,13 +91,40 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
         intensity = str(card.get("intensity") or "보통")
         if intensity not in {"미세", "보통"}:
             intensity = "보통"
-        cards.append({"photo": name, "mode": mode, "intensity": intensity})
+        camera = normalize_camera(card.get("camera") or card.get("motion"))
+        handheld = bool(card.get("handheld"))
+        try:
+            duration = float(card.get("duration") if card.get("duration") not in (None, "") else 3.0)
+        except (TypeError, ValueError):
+            duration = 3.0
+        duration = max(0.8, min(12.0, duration))
+        cards.append(
+            {
+                "photo": name,
+                "mode": mode,
+                "intensity": intensity,
+                "camera": camera,
+                "camera_family": camera_family(camera),
+                "handheld": handheld,
+                "duration": round(duration, 2),
+            }
+        )
         ordered_photos.append(by_name[name])
         seen.add(name)
     for photo in photos:
         name = str(photo.get("preprocessed_name") or photo.get("raw_name"))
         if name not in seen:
-            cards.append({"photo": name, "mode": "2d", "intensity": "보통"})
+            cards.append(
+                {
+                    "photo": name,
+                    "mode": "2d",
+                    "intensity": "보통",
+                    "camera": "dolly_in",
+                    "camera_family": "dolly",
+                    "handheld": False,
+                    "duration": 3.0,
+                }
+            )
             ordered_photos.append(photo)
 
     preset = str(payload.get("preset") or (data.get("storyboard") or {}).get("preset") or "따뜻한 필름")
@@ -110,6 +155,8 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
         "virtual_focus": bool(payload.get("virtual_focus")),
         "cards": cards,
         "budget_krw": budget_krw,
+        "cinematic_auto": bool(payload.get("cinematic_auto") if payload.get("cinematic_auto") is not None else (data.get("storyboard") or {}).get("cinematic_auto")),
+        "lock_durations": bool(payload.get("lock_durations") if payload.get("lock_durations") is not None else (data.get("storyboard") or {}).get("lock_durations")),
         "ai": ai_status(),
         "cost": estimate_storyboard_cost(cards, list((data.get("audio") or {}).get("cuts") or [])),
     }
@@ -125,6 +172,9 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
 
     if old_order != new_order and (data.get("audio") or {}).get("ok"):
         data = analyze_project(project_dir)
+    data = load_project_json(project_dir)
+    data = apply_card_durations(data)
+    save_project_json(project_dir, data)
     data = load_project_json(project_dir)
     story = dict(data.get("storyboard") or {})
     story["cost"] = estimate_storyboard_cost(list(story.get("cards") or []), list((data.get("audio") or {}).get("cuts") or []))

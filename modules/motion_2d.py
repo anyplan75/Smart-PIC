@@ -1,11 +1,9 @@
 """
 사진에 움직임을 넣는 모듈.
 
-focus_x, focus_y(초점)를 기준으로
-- 줌인
-- 줌아웃
-- 왼쪽/오른쪽 켄 번즈(천천히 옆으로 이동)
-를 만듭니다.
+focus_x, focus_y(초점)를 기준으로 시네마틱 촬영 기법 6종을 만듭니다.
+- 돌리 인/아웃, 트럭 좌/우, 팬, 틸트, 얕은 아크, 크레인 업/다운
+- 원하면 아주 작은 손떨림(핸드헬드)을 더합니다.
 
 움직임은 처음부터 끝까지 같은 속도(등속)가 아니라,
 시작과 끝이 부드러운 ease-in-out 입니다.
@@ -27,11 +25,12 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from modules.camera_moves import CAMERA_MOVES, motion_state, normalize_camera, pick_auto_camera
 from modules.presets import get_preset, output_size, project_aspect
 from server.project_store import load_project_json, save_project_json
 
 FPS = 24
-MOTIONS = ("zoom_in", "zoom_out", "ken_left", "ken_right")
+MOTIONS = CAMERA_MOVES
 
 
 def ease_in_out(t: float) -> float:
@@ -61,6 +60,7 @@ def _crop_window(
     focus_y: float,
     zoom: float,
     pan_x: float,
+    pan_y: float = 0.0,
 ) -> tuple[int, int, int, int]:
     """
     초점을 중심으로 잘라 낼 사각형(x, y, w, h)을 원본 좌표로 계산합니다.
@@ -70,7 +70,7 @@ def _crop_window(
     view_w = dst_w / scale
     view_h = dst_h / scale
     cx = focus_x * src_w + pan_x * src_w
-    cy = focus_y * src_h
+    cy = focus_y * src_h + pan_y * src_h
     x = cx - view_w / 2.0
     y = cy - view_h / 2.0
     x = max(0.0, min(src_w - view_w, x))
@@ -86,9 +86,10 @@ def _render_crop_frame(
     focus_y: float,
     zoom: float,
     pan_x: float,
+    pan_y: float = 0.0,
 ) -> np.ndarray:
     src_h, src_w = image.shape[:2]
-    x, y, w, h = _crop_window(src_w, src_h, dst_w, dst_h, focus_x, focus_y, zoom, pan_x)
+    x, y, w, h = _crop_window(src_w, src_h, dst_w, dst_h, focus_x, focus_y, zoom, pan_x, pan_y)
     x2 = min(src_w, x + w)
     y2 = min(src_h, y + h)
     crop = image[y:y2, x:x2]
@@ -105,11 +106,12 @@ def _render_blur_pillar_frame(
     focus_y: float,
     zoom: float,
     pan_x: float,
+    pan_y: float = 0.0,
 ) -> np.ndarray:
     """흐린 배경 위에 세로 사진을 올립니다."""
     src_h, src_w = image.shape[:2]
     # 배경: 화면을 가득 채운 뒤 흐리게
-    bg = _render_crop_frame(image, dst_w, dst_h, focus_x, focus_y, zoom=1.05, pan_x=0.0)
+    bg = _render_crop_frame(image, dst_w, dst_h, focus_x, focus_y, zoom=1.05, pan_x=0.0, pan_y=0.0)
     bg = cv2.GaussianBlur(bg, (0, 0), sigmaX=18)
 
     # 앞쪽 사진: 높이에 맞추고, 움직임은 살짝만
@@ -117,10 +119,11 @@ def _render_blur_pillar_frame(
     fg_w = max(1, int(round(src_w * fit_scale)))
     fg_h = max(1, int(round(src_h * fit_scale)))
     fg = cv2.resize(image, (fg_w, fg_h), interpolation=cv2.INTER_LINEAR)
-    # 좌우로 아주 조금만 이동
-    shift = int(round(pan_x * dst_w * 0.25))
-    x = (dst_w - fg_w) // 2 + shift
-    y = (dst_h - fg_h) // 2
+    # 좌우·위아래로 아주 조금만 이동
+    shift_x = int(round(pan_x * dst_w * 0.25))
+    shift_y = int(round(pan_y * dst_h * 0.25))
+    x = (dst_w - fg_w) // 2 + shift_x
+    y = (dst_h - fg_h) // 2 + shift_y
     canvas = bg.copy()
     x1 = max(0, x)
     y1 = max(0, y)
@@ -139,17 +142,24 @@ def intensity_scale(intensity: str | None) -> float:
     return 1.0
 
 
-def _motion_params(kind: str, eased: float, intensity: str | None = None) -> tuple[float, float]:
-    """움직임 종류와 진행도(0~1)로 zoom, pan_x 를 정합니다."""
-    scale = intensity_scale(intensity)
-    if kind == "zoom_in":
-        return 1.00 + 0.12 * scale * eased, 0.0
-    if kind == "zoom_out":
-        return 1.00 + 0.12 * scale - 0.12 * scale * eased, 0.0
-    if kind == "ken_left":
-        return 1.00 + 0.08 * scale, (0.06 - 0.12 * eased) * scale
-    # ken_right
-    return 1.00 + 0.08 * scale, (-0.06 + 0.12 * eased) * scale
+def _radial_dolly(frame: np.ndarray, fg_zoom: float, bg_zoom: float) -> np.ndarray:
+    """
+    돌리 인/아웃 때 가운데(앞쪽)와 가장자리(뒤쪽)의 확대 비율을 다르게 줍니다.
+    2D에서도 카메라가 다가가거나 멀어지는 느낌을 냅니다.
+    """
+    if abs(fg_zoom - bg_zoom) < 0.002:
+        return frame
+    height, width = frame.shape[:2]
+    ys, xs = np.mgrid[0:height, 0:width].astype(np.float32)
+    cx = (width - 1) / 2.0
+    cy = (height - 1) / 2.0
+    nx = (xs - cx) / max(cx, 1.0)
+    ny = (ys - cy) / max(cy, 1.0)
+    radius = np.clip(np.sqrt(nx * nx + ny * ny), 0.0, 1.0)
+    local = fg_zoom * (1.0 - radius) + bg_zoom * radius
+    map_x = cx + (xs - cx) / np.maximum(local, 0.2)
+    map_y = cy + (ys - cy) / np.maximum(local, 0.2)
+    return cv2.remap(frame, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
 
 
 def _encode_frames(frames: list[np.ndarray], out_path: Path, width: int, height: int) -> None:
@@ -203,32 +213,40 @@ def render_clip(
     height: int,
     fit_mode: str,
     intensity: str = "보통",
+    handheld: bool = False,
 ) -> dict[str, Any]:
     """사진 한 장을 움직이는 영상 조각으로 만듭니다."""
     image = _load_bgr(photo_path)
     src_h, src_w = image.shape[:2]
     portrait = src_h > src_w
     use_pillar = fit_mode == "blur_pillar" and portrait
+    camera = normalize_camera(motion)
     frame_count = max(2, int(round(duration * FPS)))
     frames: list[np.ndarray] = []
     for i in range(frame_count):
         t = i / float(frame_count - 1)
         eased = float(ease_in_out(t))
-        zoom, pan_x = _motion_params(motion, eased, intensity)
+        state = motion_state(camera, eased, intensity, focus_x, focus_y, handheld, i)
+        zoom = state["zoom"]
+        pan_x = state["pan_x"]
+        pan_y = state["pan_y"]
         if use_pillar:
-            frame = _render_blur_pillar_frame(image, width, height, focus_x, focus_y, zoom, pan_x)
+            frame = _render_blur_pillar_frame(image, width, height, focus_x, focus_y, zoom, pan_x, pan_y)
         else:
-            frame = _render_crop_frame(image, width, height, focus_x, focus_y, zoom, pan_x)
+            frame = _render_crop_frame(image, width, height, focus_x, focus_y, zoom, pan_x, pan_y)
+        if camera.startswith("dolly"):
+            frame = _radial_dolly(frame, state["fg_zoom"], state["bg_zoom"])
         frames.append(frame)
     _encode_frames(frames, out_path, width, height)
     return {
         "file": out_path.name,
         "frames": frame_count,
         "duration": round(frame_count / float(FPS), 3),
-        "motion": motion,
+        "motion": camera,
         "fit_mode": "blur_pillar" if use_pillar else "crop",
         "portrait": portrait,
         "intensity": intensity or "보통",
+        "handheld": bool(handheld),
     }
 
 
@@ -277,9 +295,16 @@ def render_project_clips(
         # 장면이 겹치는 시간만큼 조각을 더 길게 만들어, 이어 붙인 뒤 음악 길이를 지킵니다.
         if index < len(cuts) - 1:
             duration += xfade
-        motion = MOTIONS[index % len(MOTIONS)]
         focus_x = float(cut.get("focus_x") if cut.get("focus_x") is not None else photo_info.get("focus_x") or 0.5)
         focus_y = float(cut.get("focus_y") if cut.get("focus_y") is not None else photo_info.get("focus_y") or 0.5)
+        motion = pick_auto_camera(
+            index,
+            int(photo_info.get("width") or 1),
+            int(photo_info.get("height") or 1),
+            focus_x,
+            focus_y,
+            str(photo_info.get("focus_method") or "") == "face",
+        )
         out_name = f"clip_{index:03d}.mp4"
         clip_path = clips_dir / out_name
         prev = previous.get(out_name)
@@ -290,6 +315,7 @@ def render_project_clips(
             and prev
             and prev.get("photo") == photo_name
             and prev.get("motion") != "parallax_25d"
+            and str(prev.get("motion") or "") == motion
         ):
             info = dict(prev)
             info["reused"] = True

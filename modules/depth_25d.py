@@ -23,9 +23,15 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from modules.motion_2d import FPS, ease_in_out, intensity_scale
+from modules.camera_moves import motion_state, normalize_camera, pick_auto_camera
+from modules.motion_2d import FPS, ease_in_out
 from modules.presets import get_preset, output_size, project_aspect
 from server.project_store import ROOT_DIR, load_project_json, save_project_json
+
+# 예전 2.5D 이동 폭의 20~30%만 씁니다.
+PARALLAX_SCALE = 0.25
+# 인페인트 마스크를 3~5픽셀 넓힙니다.
+INPAINT_EXPAND_PX = 4
 
 # 모델 가중치는 git 에 넣지 않고 이 캐시 폴더에만 둡니다.
 CACHE_DIR = ROOT_DIR / "cache" / "hf"
@@ -266,12 +272,60 @@ def _shift_image(image: np.ndarray, dx: float, dy: float) -> np.ndarray:
     )
 
 
+def _zoom_image(image: np.ndarray, zoom: float) -> np.ndarray:
+    """화면 가운데를 기준으로 살짝 확대하거나 되돌립니다."""
+    if abs(float(zoom) - 1.0) < 0.001:
+        return image
+    height, width = image.shape[:2]
+    matrix = cv2.getRotationMatrix2D((width / 2.0, height / 2.0), 0.0, float(zoom))
+    return cv2.warpAffine(
+        image,
+        matrix,
+        (width, height),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REFLECT,
+    )
+
+
+def _soft_depth_edges(frame: np.ndarray, depth: np.ndarray) -> np.ndarray:
+    """깊이 경계에만 아주 약한 가우시안 블러를 섞어 잘라 붙인 티를 줄입니다."""
+    depth_u8 = np.clip(depth * 255.0, 0, 255).astype(np.uint8)
+    edges = cv2.Laplacian(depth_u8, cv2.CV_32F)
+    edges = np.abs(edges)
+    peak = float(edges.max()) or 1.0
+    weight = np.clip(edges / peak, 0.0, 1.0)
+    weight = cv2.GaussianBlur(weight, (0, 0), sigmaX=1.1)
+    blurred = cv2.GaussianBlur(frame, (0, 0), sigmaX=0.9)
+    mix = weight[..., None] * 0.45
+    out = frame.astype(np.float32) * (1.0 - mix) + blurred.astype(np.float32) * mix
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def _apply_preset_look(frame: np.ndarray, grain: int, vignette: float, frame_index: int) -> np.ndarray:
+    """프리셋의 필름 입자와 비네팅을 2.5D 장면에 입힙니다."""
+    height, width = frame.shape[:2]
+    out = frame.astype(np.float32)
+    if vignette > 0:
+        ys = np.linspace(-1.0, 1.0, height, dtype=np.float32)
+        xs = np.linspace(-1.0, 1.0, width, dtype=np.float32)
+        grid_x, grid_y = np.meshgrid(xs, ys)
+        radius = np.sqrt(grid_x * grid_x + grid_y * grid_y)
+        dark = np.clip(1.0 - vignette * np.clip(radius - 0.25, 0.0, 1.0) ** 1.4, 0.35, 1.0)
+        out *= dark[..., None]
+    if grain > 0:
+        rng = np.random.default_rng(frame_index + 17)
+        noise = rng.normal(0.0, float(grain) * 0.35, out.shape).astype(np.float32)
+        out += noise
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
 def _foreground_mask(depth: np.ndarray) -> np.ndarray:
     """가까운 쪽을 앞쪽(전경)으로 봅니다."""
     thresh = float(np.quantile(depth, 0.55))
     mask = (depth >= thresh).astype(np.uint8) * 255
     kernel = np.ones((5, 5), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    # 경계는 부드럽게 두되, 뒤에서 깊이 경계 블러를 한 번 더 합니다.
     mask = cv2.GaussianBlur(mask, (7, 7), 0)
     return mask
 
@@ -288,6 +342,10 @@ def render_25d_clip(
     inpaint_mode: str,
     virtual_focus: bool,
     intensity: str = "보통",
+    camera: str = "dolly_in",
+    handheld: bool = False,
+    grain: int = 8,
+    vignette: float = 0.35,
 ) -> dict[str, Any]:
     """사진 한 장으로 2.5D 컷을 만들고, 끝나면 메모리를 비웁니다."""
     with Image.open(photo_path) as pil:
@@ -296,7 +354,10 @@ def render_25d_clip(
     canvas = _prepare_canvas(image, width, height, focus_x, focus_y)
     depth = estimator.predict(canvas)
     fg_mask = _foreground_mask(depth)
-    hole = cv2.dilate((fg_mask > 80).astype(np.uint8) * 255, np.ones((9, 9), np.uint8))
+    expand = max(3, min(5, int(INPAINT_EXPAND_PX)))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (expand * 2 + 1, expand * 2 + 1))
+    hole = cv2.dilate((fg_mask > 80).astype(np.uint8) * 255, kernel)
+    camera_name = normalize_camera(camera)
 
     used_inpaint = "opencv"
     inpaint_note = "기본 OpenCV 인페인팅을 사용했습니다."
@@ -357,18 +418,27 @@ def render_25d_clip(
         for i in range(frame_count):
             t = i / float(frame_count - 1)
             eased = float(ease_in_out(t))
-            # 앞쪽은 더 많이, 뒤쪽은 조금 움직입니다.
-            travel = (eased - 0.5) * 2.0 * intensity_scale(intensity)
-            bg = _shift_image(background, dx=travel * 8.0, dy=travel * 2.0)
-            fg = _shift_image(canvas, dx=travel * 22.0, dy=travel * 5.0)
-            mask = _shift_image(fg_mask, dx=travel * 22.0, dy=travel * 5.0)
+            state = motion_state(camera_name, eased, intensity, focus_x, focus_y, handheld, i)
+            # 앞쪽은 더 많이, 뒤쪽은 조금. 이동 폭은 예전의 20~30%입니다.
+            bg_dx = state["bg_dx"] * PARALLAX_SCALE
+            bg_dy = state["bg_dy"] * PARALLAX_SCALE
+            fg_dx = state["fg_dx"] * PARALLAX_SCALE
+            fg_dy = state["fg_dy"] * PARALLAX_SCALE
+            bg = _zoom_image(background, state["bg_zoom"])
+            bg = _shift_image(bg, dx=bg_dx, dy=bg_dy)
+            fg = _zoom_image(canvas, state["fg_zoom"])
+            fg = _shift_image(fg, dx=fg_dx, dy=fg_dy)
+            mask = _zoom_image(fg_mask, state["fg_zoom"])
+            mask = _shift_image(mask, dx=fg_dx, dy=fg_dy)
             a = (mask.astype(np.float32) / 255.0)[..., None]
             if virtual_focus:
                 blur = cv2.GaussianBlur(bg, (0, 0), sigmaX=3.5)
-                depth_shift = _shift_image(depth, dx=travel * 8.0, dy=travel * 2.0)
+                depth_shift = _shift_image(depth, dx=bg_dx, dy=bg_dy)
                 far = np.clip(np.abs(depth_shift - focus_depth) * 1.6, 0.0, 1.0)[..., None]
                 bg = (bg.astype(np.float32) * (1.0 - far) + blur.astype(np.float32) * far).astype(np.uint8)
             frame = (fg.astype(np.float32) * a + bg.astype(np.float32) * (1.0 - a)).astype(np.uint8)
+            frame = _soft_depth_edges(frame, depth)
+            frame = _apply_preset_look(frame, int(grain), float(vignette), i)
             if frame.shape[1] != width or frame.shape[0] != height:
                 frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_LINEAR)
             proc.stdin.write(np.ascontiguousarray(frame).tobytes())
@@ -387,10 +457,13 @@ def render_25d_clip(
         "frames": frame_count,
         "duration": round(frame_count / float(FPS), 3),
         "motion": "parallax_25d",
+        "camera": camera_name,
         "inpaint": used_inpaint,
         "inpaint_note": inpaint_note,
         "virtual_focus": bool(virtual_focus),
         "intensity": intensity or "보통",
+        "handheld": bool(handheld),
+        "look_applied": True,
         "reused": False,
     }
     # 사진 한 장이 끝날 때마다 메모리를 비웁니다.
@@ -501,6 +574,14 @@ def render_project_clips_25d(
             focus_y = float(
                 cut.get("focus_y") if cut.get("focus_y") is not None else photo_info.get("focus_y") or 0.5
             )
+            camera = pick_auto_camera(
+                index,
+                int(photo_info.get("width") or width),
+                int(photo_info.get("height") or height),
+                focus_x,
+                focus_y,
+                str(photo_info.get("focus_method") or "") == "face",
+            )
             info = render_25d_clip(
                 photo_path,
                 clip_path,
@@ -512,6 +593,9 @@ def render_project_clips_25d(
                 estimator,
                 requested_inpaint,
                 virtual_focus,
+                camera=camera,
+                grain=int(preset.get("grain") or 8),
+                vignette=float(preset.get("vignette") or 0.35),
             )
             info["index"] = index
             info["photo"] = photo_name

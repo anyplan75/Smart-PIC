@@ -12,12 +12,13 @@ from typing import Any
 
 from modules.ai_bridge import estimate_storyboard_cost
 from modules.audio_analyzer import analyze_project
+from modules.camera_moves import apply_card_durations
 from modules.fcpxml_exporter import export_fcpxml
 from modules.post_ffmpeg import pass1_grade_clips, pass2_assemble
 from modules.preprocessor import preprocess_project
 from modules.storyboard_render import JobCancelled, render_storyboard_clips
 from server.project_store import load_project_json, save_project_json
-from server.storyboard import restore_storyboard_order
+from server.storyboard import default_cards, restore_storyboard_order, save_storyboard
 
 _LOCK = threading.Lock()
 _JOBS: dict[str, dict[str, Any]] = {}
@@ -63,11 +64,11 @@ def _cancelled(project_id: str) -> bool:
 
 def _progress(project_id: str, stage: str, current: int, total: int, message: str) -> None:
     weights = {
-        "preprocess": (0, 15),
-        "analyze": (15, 25),
-        "motion": (25, 70),
-        "grade": (70, 85),
-        "assemble": (85, 95),
+        "preprocess": (0, 28),
+        "analyze": (28, 36),
+        "motion": (36, 74),
+        "grade": (74, 86),
+        "assemble": (86, 95),
         "fcpxml": (95, 100),
     }
     start, end = weights.get(stage, (0, 100))
@@ -105,20 +106,103 @@ def _finish_outputs(project_id: str, project_dir: Path, preset_name: str | None)
     )
 
 
-def _run_job(project_id: str, project_dir: Path) -> None:
+def _ensure_cards(project_dir: Path) -> dict[str, Any]:
+    """스토리보드 카드가 없으면 사진 정보로 기본 카드를 만듭니다."""
+    data = load_project_json(project_dir)
+    story = dict(data.get("storyboard") or {})
+    photos = list(data.get("photos") or [])
+    if story.get("cards"):
+        return data
+    return save_storyboard(
+        project_dir,
+        {
+            "preset": story.get("preset") or "따뜻한 필름",
+            "aspect": story.get("aspect") or "16:9",
+            "cards": default_cards(photos, auto_camera=True),
+            "cinematic_auto": True,
+            "intro_title": story.get("intro_title") or data.get("name") or "",
+            "outro_text": story.get("outro_text") or "함께해 주셔서 고맙습니다",
+        },
+    )
+
+
+def _run_prepare(project_id: str, project_dir: Path) -> None:
+    """세부 모드용: 사진 분석과 음악 분석만 하고 카드를 준비합니다."""
     try:
-        _update(project_id, status="running", cancel=False, error="", percent=1, message="전처리를 시작합니다")
+        _update(project_id, status="running", cancel=False, error="", percent=1, message="사진을 분석합니다")
         if _cancelled(project_id):
             raise JobCancelled()
-        _progress(project_id, "preprocess", 0, 1, "사진을 정리합니다")
-        preprocess_project(project_dir)
+        try:
+            preprocess_project(
+                project_dir,
+                progress=lambda cur, total, msg: _progress(project_id, "preprocess", cur, total, msg),
+                cancelled=lambda: _cancelled(project_id),
+            )
+        except RuntimeError as exc:
+            if str(exc) == "cancelled" or _cancelled(project_id):
+                raise JobCancelled() from exc
+            raise
         restore_storyboard_order(project_dir)
-        _progress(project_id, "preprocess", 1, 1, "사진 정리가 끝났습니다")
+        if _cancelled(project_id):
+            raise JobCancelled()
+        _progress(project_id, "analyze", 0, 1, "음악을 분석합니다")
+        analyze_project(project_dir)
+        data = load_project_json(project_dir)
+        data = apply_card_durations(data)
+        save_project_json(project_dir, data)
+        data = _ensure_cards(project_dir)
+        _progress(project_id, "analyze", 1, 1, "사진과 음악 분석이 끝났습니다")
+        _update(
+            project_id,
+            status="prepared",
+            percent=36,
+            stage="prepared",
+            message="사진 카드가 준비됐습니다.",
+            project=data,
+        )
+    except JobCancelled:
+        data = load_project_json(project_dir)
+        data["status"] = "cancelled"
+        notes = list(data.get("notes") or [])
+        notes.append("사용자가 사진 분석을 취소했습니다.")
+        data["notes"] = notes
+        save_project_json(project_dir, data)
+        _update(project_id, status="cancelled", message="작업을 취소했습니다.", cancelled=True)
+    except Exception as exc:
+        _update(
+            project_id,
+            status="error",
+            message=f"작업 중 문제가 생겼습니다: {exc}",
+            error=str(exc),
+        )
+
+
+def _run_job(project_id: str, project_dir: Path) -> None:
+    try:
+        _update(project_id, status="running", cancel=False, error="", percent=1, message="사진을 분석합니다")
+        if _cancelled(project_id):
+            raise JobCancelled()
+        try:
+            preprocess_project(
+                project_dir,
+                progress=lambda cur, total, msg: _progress(project_id, "preprocess", cur, total, msg),
+                cancelled=lambda: _cancelled(project_id),
+            )
+        except RuntimeError as exc:
+            if str(exc) == "cancelled" or _cancelled(project_id):
+                raise JobCancelled() from exc
+            raise
+        restore_storyboard_order(project_dir)
+        _progress(project_id, "preprocess", 1, 1, "사진 분석이 끝났습니다")
 
         if _cancelled(project_id):
             raise JobCancelled()
         _progress(project_id, "analyze", 0, 1, "음악을 분석합니다")
         analyze_project(project_dir)
+        data = load_project_json(project_dir)
+        data = apply_card_durations(data)
+        save_project_json(project_dir, data)
+        _ensure_cards(project_dir)
         _progress(project_id, "analyze", 1, 1, "음악 분석이 끝났습니다")
 
         if _cancelled(project_id):
@@ -217,13 +301,34 @@ def _run_review_action(project_id: str, project_dir: Path, action: str, clip_ind
         )
 
 
+def start_prepare(project_id: str, project_dir: Path) -> dict[str, Any]:
+    with _LOCK:
+        current = _JOBS.get(project_id) or {}
+        if current.get("status") == "running":
+            return job_snapshot(project_id)
+        _JOBS[project_id] = {
+            "project_id": project_id,
+            "status": "running",
+            "stage": "queued",
+            "percent": 0,
+            "message": "사진 분석을 시작합니다",
+            "cancel": False,
+            "cancelled": False,
+        }
+    thread = threading.Thread(target=_run_prepare, args=(project_id, project_dir), daemon=True)
+    thread.start()
+    return job_snapshot(project_id)
+
+
 def start_job(project_id: str, project_dir: Path) -> dict[str, Any]:
     data = load_project_json(project_dir)
     story = data.get("storyboard") or {}
-    cost = estimate_storyboard_cost(list(story.get("cards") or []), list((data.get("audio") or {}).get("cuts") or []))
-    budget = int(story.get("budget_krw") or 0)
-    if int(cost.get("estimated_krw") or 0) > budget:
-        raise RuntimeError("예상 비용이 예산 상한을 넘어 영상을 만들 수 없습니다.")
+    cards = list(story.get("cards") or [])
+    if cards:
+        cost = estimate_storyboard_cost(cards, list((data.get("audio") or {}).get("cuts") or []))
+        budget = int(story.get("budget_krw") or 0)
+        if int(cost.get("estimated_krw") or 0) > budget:
+            raise RuntimeError("예상 비용이 예산 상한을 넘어 영상을 만들 수 없습니다.")
     with _LOCK:
         current = _JOBS.get(project_id) or {}
         if current.get("status") == "running":

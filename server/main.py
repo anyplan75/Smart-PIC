@@ -59,7 +59,7 @@ from modules.audio_analyzer import analyze_project
 from modules.fcpxml_exporter import export_fcpxml
 from modules.presets import list_preset_names, load_presets
 from modules.preprocessor import preprocess_project
-from server.jobs import job_snapshot, request_cancel, start_job, start_review_action
+from server.jobs import job_snapshot, request_cancel, start_job, start_prepare, start_review_action
 from server.review import review_payload
 from server.pipeline import (
     run_analyze,
@@ -339,6 +339,46 @@ async def api_create_project(
     return JSONResponse({"project_id": project_dir.name, "project": data})
 
 
+@app.post("/ui/mac-projects")
+async def api_ui_mac_projects(
+    name: str = Form(""),
+    folder_name: str = Form(""),
+    preset: str = Form("따뜻한 필름"),
+    aspect: str = Form("16:9"),
+    cinematic_auto: str = Form("true"),
+    photos: list[UploadFile] = File(default=[]),
+    audio: UploadFile | None = File(default=None),
+) -> dict[str, Any]:
+    """맥 화면: 사진만 저장하고, 분석은 뒤에서 진행률과 함께 합니다."""
+    from server.storyboard import save_storyboard
+
+    with tempfile.TemporaryDirectory(prefix="smartpic_") as tmp:
+        tmp_dir = Path(tmp)
+        photo_paths = _save_uploads(photos or [], tmp_dir / "photos", IMAGE_EXTS)
+        if not photo_paths:
+            raise HTTPException(status_code=400, detail="사진을 한 장 이상 넣어 주세요.")
+        audio_path = None
+        if audio is not None and audio.filename:
+            saved = _save_uploads([audio], tmp_dir / "audio", AUDIO_EXTS)
+            audio_path = saved[0] if saved else None
+            if audio_path is None:
+                raise HTTPException(status_code=400, detail="이 음악 파일은 받을 수 없습니다. mp3, wav, m4a 같은 음악 파일을 넣어 주세요.")
+        project_dir = create_project(name, photo_paths, audio_path, folder_name=folder_name)
+    save_storyboard(
+        project_dir,
+        {
+            "preset": preset,
+            "aspect": aspect,
+            "cards": [],
+            "cinematic_auto": str(cinematic_auto).lower() in {"1", "true", "yes", "on"},
+            "intro_title": name or "",
+            "outro_text": "함께해 주셔서 고맙습니다",
+        },
+    )
+    data = load_project_json(project_dir)
+    return {"project_id": project_dir.name, "project": data}
+
+
 @app.post("/ui/projects")
 async def api_ui_create_project(
     name: str = Form(""),
@@ -467,6 +507,16 @@ def api_audio(project_id: str) -> FileResponse:
     return FileResponse(path)
 
 
+@app.post("/projects/{project_id}/prepare")
+def api_prepare(project_id: str) -> dict[str, Any]:
+    """세부 모드: 사진·음악 분석을 뒤에서 하고 카드를 준비합니다."""
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return start_prepare(project_id, project_dir)
+
+
 @app.post("/projects/{project_id}/render")
 def api_render(project_id: str) -> dict[str, Any]:
     try:
@@ -498,7 +548,7 @@ async def api_events(project_id: str) -> StreamingResponse:
         while True:
             snap = job_snapshot(project_id)
             yield f"data: {json.dumps(snap, ensure_ascii=False)}\n\n"
-            if snap.get("status") in {"done", "review", "error", "cancelled", "idle"}:
+            if snap.get("status") in {"done", "review", "error", "cancelled", "idle", "prepared"}:
                 break
             await asyncio.sleep(0.4)
 

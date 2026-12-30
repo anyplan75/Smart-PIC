@@ -15,8 +15,9 @@ from modules.ai_bridge import (
     AiBridgeError,
     generate_ai_clip,
 )
+from modules.camera_moves import apply_card_durations, normalize_camera, pick_auto_camera
 from modules.depth_25d import DepthEstimator, choose_depth_model, lama_status, render_25d_clip
-from modules.motion_2d import FPS, MOTIONS, render_clip
+from modules.motion_2d import FPS, render_clip
 from modules.presets import get_preset, output_size, project_aspect
 from server.project_store import load_project_json, save_project_json
 
@@ -57,6 +58,9 @@ def render_storyboard_clips(
 ) -> dict[str, Any]:
     """사진 카드 설정대로 clips/ 조각을 만듭니다."""
     project_dir = Path(project_dir)
+    data = load_project_json(project_dir)
+    data = apply_card_durations(data)
+    save_project_json(project_dir, data)
     data = load_project_json(project_dir)
     photos = {item.get("preprocessed_name"): item for item in (data.get("photos") or [])}
     cuts = list((data.get("audio") or {}).get("cuts") or [])
@@ -121,7 +125,19 @@ def render_storyboard_clips(
             requested = str(card.get("mode") or "2d")
             mode = str(force_mode or requested)
             intensity = str(card.get("intensity") or "보통")
-            duration = float(cut.get("duration") or 3.0)
+            handheld = bool(card.get("handheld"))
+            camera = normalize_camera(
+                card.get("camera")
+                or pick_auto_camera(
+                    index,
+                    int(photo_info.get("width") or width),
+                    int(photo_info.get("height") or height),
+                    float(cut.get("focus_x") if cut.get("focus_x") is not None else photo_info.get("focus_x") or 0.5),
+                    float(cut.get("focus_y") if cut.get("focus_y") is not None else photo_info.get("focus_y") or 0.5),
+                    str(photo_info.get("focus_method") or "") == "face",
+                )
+            )
+            duration = float(cut.get("duration") or card.get("duration") or 3.0)
             if index < len(cuts) - 1:
                 duration += xfade
             out_name = f"clip_{index:03d}.mp4"
@@ -134,6 +150,8 @@ def render_storyboard_clips(
                 and prev
                 and prev.get("photo") == photo_name
                 and str(prev.get("intensity") or "보통") == intensity
+                and str(prev.get("camera") or camera) == camera
+                and bool(prev.get("handheld")) == handheld
                 and str(prev.get("requested_mode") or prev.get("mode") or "") == requested
                 and int(prev.get("width") or width) == width
                 and int(prev.get("height") or height) == height
@@ -189,20 +207,24 @@ def render_storyboard_clips(
                     inpaint_mode,
                     virtual_focus,
                     intensity,
+                    camera=camera,
+                    handheld=handheld,
+                    grain=int(preset.get("grain") or 8),
+                    vignette=float(preset.get("vignette") or 0.35),
                 )
             elif mode != "ai":
-                motion = MOTIONS[index % len(MOTIONS)]
                 info = render_clip(
                     photo_path,
                     clip_path,
                     duration,
                     focus_x,
                     focus_y,
-                    motion,
+                    camera,
                     width,
                     height,
                     fit_mode,
                     intensity,
+                    handheld,
                 )
             info["index"] = index
             info["photo"] = photo_name
@@ -219,6 +241,8 @@ def render_storyboard_clips(
             info["reused"] = False
             if mode == "25d":
                 info["motion"] = "parallax_25d"
+            info["camera"] = camera
+            info["handheld"] = handheld
             rendered.append(info)
             processed_count += 1
             if progress:

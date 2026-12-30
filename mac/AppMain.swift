@@ -15,42 +15,32 @@ enum AppMain {
     }
 }
 
-/// 위쪽 연결 안내와 아래쪽 편집 화면을 한 창에 둡니다.
+/// 편집 화면을 창 전체에 두고, 폴더를 고를 때만 얇은 줄을 보여 줍니다.
 final class MacRootView: NSView {
     let banner = NSView()
-    let titleLabel = NSTextField(labelWithString: "Smart-PIC 맥")
     let statusLabel = NSTextField(labelWithString: "서버를 켜는 중입니다.")
-    let urlLabel = NSTextField(labelWithString: "이 맥에서만 쓰는 고사양 편집기입니다.")
-    let codeLabel = NSTextField(labelWithString: "2.5D, 빈틈 메우기, AI 생성, 최종 영상은 이 앱에서만 만듭니다.")
-    let noteLabel = NSTextField(wrappingLabelWithString: "폰 앱과 패드 앱은 각자 기기에서 할 수 있는 일만 합니다. 맥 연결은 필요하지 않습니다.")
     let folderButton = NSButton(title: "Smart-PIC 폴더 고르기", target: nil, action: nil)
     let webView: WKWebView
+    var showsBanner = true
 
     init(webView: WKWebView) {
         self.webView = webView
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = NSColor(srgbRed: 20 / 255, green: 17 / 255, blue: 14 / 255, alpha: 1).cgColor
+        layer?.backgroundColor = NSColor(srgbRed: 17 / 255, green: 17 / 255, blue: 17 / 255, alpha: 1).cgColor
 
         banner.wantsLayer = true
-        banner.layer?.backgroundColor = NSColor(srgbRed: 34 / 255, green: 28 / 255, blue: 23 / 255, alpha: 1).cgColor
+        banner.layer?.backgroundColor = NSColor(srgbRed: 26 / 255, green: 26 / 255, blue: 26 / 255, alpha: 1).cgColor
+        banner.layer?.borderWidth = 1
+        banner.layer?.borderColor = NSColor(srgbRed: 46 / 255, green: 46 / 255, blue: 46 / 255, alpha: 1).cgColor
 
-        titleLabel.font = NSFont.boldSystemFont(ofSize: 20)
-        titleLabel.textColor = NSColor(srgbRed: 244 / 255, green: 236 / 255, blue: 227 / 255, alpha: 1)
-        for label in [statusLabel, urlLabel, codeLabel, noteLabel] {
-            label.textColor = NSColor(srgbRed: 203 / 255, green: 187 / 255, blue: 169 / 255, alpha: 1)
-            label.font = NSFont.systemFont(ofSize: 14)
-        }
-        urlLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
-        urlLabel.textColor = NSColor(srgbRed: 143 / 255, green: 191 / 255, blue: 122 / 255, alpha: 1)
-        codeLabel.font = NSFont.systemFont(ofSize: 14)
-        codeLabel.textColor = NSColor(srgbRed: 224 / 255, green: 161 / 255, blue: 90 / 255, alpha: 1)
-        noteLabel.textColor = NSColor(srgbRed: 224 / 255, green: 161 / 255, blue: 90 / 255, alpha: 1)
-
+        statusLabel.textColor = NSColor(srgbRed: 154 / 255, green: 154 / 255, blue: 154 / 255, alpha: 1)
+        statusLabel.font = NSFont.systemFont(ofSize: 13)
         folderButton.bezelStyle = .rounded
         folderButton.isHidden = true
 
-        [titleLabel, statusLabel, urlLabel, codeLabel, noteLabel, folderButton].forEach { banner.addSubview($0) }
+        banner.addSubview(statusLabel)
+        banner.addSubview(folderButton)
         addSubview(banner)
         addSubview(webView)
     }
@@ -59,15 +49,12 @@ final class MacRootView: NSView {
 
     override func layout() {
         super.layout()
-        let bannerHeight: CGFloat = 148
+        let bannerHeight: CGFloat = showsBanner ? 40 : 0
+        banner.isHidden = !showsBanner
         banner.frame = NSRect(x: 0, y: bounds.height - bannerHeight, width: bounds.width, height: bannerHeight)
         webView.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - bannerHeight))
-        titleLabel.frame = NSRect(x: 20, y: 112, width: bounds.width - 220, height: 26)
-        folderButton.frame = NSRect(x: max(20, bounds.width - 190), y: 110, width: 170, height: 28)
-        statusLabel.frame = NSRect(x: 20, y: 88, width: bounds.width - 40, height: 20)
-        urlLabel.frame = NSRect(x: 20, y: 60, width: bounds.width - 40, height: 24)
-        codeLabel.frame = NSRect(x: 20, y: 32, width: bounds.width - 40, height: 26)
-        noteLabel.frame = NSRect(x: 20, y: 8, width: bounds.width - 40, height: 22)
+        folderButton.frame = NSRect(x: max(12, bounds.width - 190), y: 6, width: 170, height: 28)
+        statusLabel.frame = NSRect(x: 16, y: 10, width: max(80, bounds.width - 220), height: 20)
     }
 }
 
@@ -81,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var scopedRoot: URL?
     private let port = 8765
     private let bookmarkKey = "smartpic.projectRootBookmark"
-    private let darkBackground = NSColor(srgbRed: 20 / 255, green: 17 / 255, blue: 14 / 255, alpha: 1)
+    private let darkBackground = NSColor(srgbRed: 17 / 255, green: 17 / 255, blue: 17 / 255, alpha: 1)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let window = NSWindow(
@@ -90,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             backing: .buffered,
             defer: false
         )
-        window.title = "Smart-PIC 맥"
+        window.title = "Smart-PIC"
         window.minSize = NSSize(width: 900, height: 640)
         window.backgroundColor = darkBackground
         window.center()
@@ -144,7 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        showStatus("서버와 편집 화면이 켜졌습니다. 이 창을 닫으면 서버도 함께 꺼집니다.")
+        showBanner(false)
         showFolderButton(false)
     }
 
@@ -353,7 +340,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     private func ensureUiBuilt(root: URL) {
         let dist = root.appendingPathComponent("app/dist/index.html")
-        if (try? Data(contentsOf: dist)) != nil {
+        let source = root.appendingPathComponent("app/src/App.jsx")
+        let distDate = (try? FileManager.default.attributesOfItem(atPath: dist.path)[.modificationDate] as? Date) ?? Date.distantPast
+        let sourceDate = (try? FileManager.default.attributesOfItem(atPath: source.path)[.modificationDate] as? Date) ?? Date.distantPast
+        if FileManager.default.fileExists(atPath: dist.path), distDate >= sourceDate {
             return
         }
         showStatus("편집 화면을 처음 준비하는 중입니다.")
@@ -442,12 +432,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func showStatus(_ text: String) {
         DispatchQueue.main.async {
             self.rootView?.statusLabel.stringValue = text
+            self.showBanner(true)
         }
     }
 
     private func showFolderButton(_ visible: Bool) {
         DispatchQueue.main.async {
             self.rootView?.folderButton.isHidden = !visible
+            if visible {
+                self.showBanner(true)
+            }
+        }
+    }
+
+    private func showBanner(_ visible: Bool) {
+        DispatchQueue.main.async {
+            self.rootView?.showsBanner = visible
+            self.rootView?.needsLayout = true
         }
     }
 }

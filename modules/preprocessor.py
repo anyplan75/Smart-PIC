@@ -235,10 +235,15 @@ def _unique_jpeg_name(folder: Path, stem: str, used: set[str]) -> str:
         index += 1
 
 
-def preprocess_project(project_dir: Path) -> dict[str, Any]:
+def preprocess_project(
+    project_dir: Path,
+    progress=None,
+    cancelled=None,
+) -> dict[str, Any]:
     """
     프로젝트 raw/ 사진을 전처리하고 project.json을 갱신합니다.
     사진이 없어도 죽지 않고 안내를 남깁니다.
+    progress(현재, 전체, 문구) 와 cancelled() 로 화면 진행률과 취소를 받습니다.
     """
     project_dir = Path(project_dir)
     data = load_project_json(project_dir)
@@ -284,7 +289,15 @@ def preprocess_project(project_dir: Path) -> dict[str, Any]:
     used_names: set[str] = set()
     max_long = int((data.get("settings") or {}).get("max_long_side") or MAX_LONG_SIDE)
 
+    total = len(ordered)
     for index, (path, dt_text, sort_method) in enumerate(ordered, start=1):
+        if cancelled and cancelled():
+            notes.append("사용자가 사진 분석을 취소했습니다.")
+            data["notes"] = _unique_notes(notes)
+            save_project_json(project_dir, data)
+            raise RuntimeError("cancelled")
+        if progress:
+            progress(index - 1, total, f"{index - 1} / {total}장 분석 중")
         try:
             with Image.open(path) as original:
                 original.load()
@@ -347,6 +360,8 @@ def preprocess_project(project_dir: Path) -> dict[str, Any]:
                 )
         except Exception as exc:
             notes.append(f"사진 '{path.name}' 전처리에 실패했습니다: {type(exc).__name__}")
+        if progress:
+            progress(index, total, f"{index} / {total}장 분석 중")
 
     if fallback_used and finder.available:
         notes.append(

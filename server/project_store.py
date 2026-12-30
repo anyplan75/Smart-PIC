@@ -54,16 +54,15 @@ def sanitize_name(name: str) -> str:
     return text[:40]
 
 
-def default_name_from_photos(photo_paths: list[Path]) -> str:
+def default_name_from_photos(photo_paths: list[Path], folder_name: str = "") -> str:
     """
     이름이 비었을 때 쓸 기본 이름.
-    첫 사진 파일명(확장자 제외)을 쓰고, 그것도 없으면 SmartPIC.
+    사진 폴더 이름이 있으면 그걸 쓰고, 없으면 오늘 날짜를 씁니다.
     """
-    for path in photo_paths:
-        stem = sanitize_name(path.stem)
-        if stem:
-            return stem
-    return "SmartPIC"
+    folder = sanitize_name(folder_name)
+    if folder:
+        return folder
+    return datetime.now().strftime("%Y-%m-%d")
 
 
 def unique_project_dir(base_name: str) -> Path:
@@ -112,6 +111,7 @@ def create_project(
     name: str | None,
     photo_paths: list[Path],
     audio_path: Path | None = None,
+    folder_name: str = "",
 ) -> Path:
     """
     자기완결 프로젝트 폴더를 만듭니다.
@@ -120,7 +120,7 @@ def create_project(
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
 
     cleaned = sanitize_name(name or "")
-    display_name = cleaned or default_name_from_photos(photo_paths)
+    display_name = cleaned or default_name_from_photos(photo_paths, folder_name)
     project_dir = unique_project_dir(display_name)
     project_id = project_dir.name
 

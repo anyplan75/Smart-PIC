@@ -150,8 +150,20 @@ def verify_cli_video(check: Check) -> Path:
     data = load_project_json(project_dir)
     video = data.get("video") or {}
     motions = {item.get("motion") for item in (video.get("motion_clips") or [])}
-    check.expect("zoom_in" in motions and "zoom_out" in motions, f"줌인·줌아웃이 있다: {motions}")
-    check.expect("ken_left" in motions or "ken_right" in motions, "켄 번즈가 있다")
+    cameras = {item.get("camera") or item.get("motion") for item in (video.get("motion_clips") or [])}
+    families = set()
+    for name in cameras:
+        text = str(name or "")
+        if text.startswith("dolly") or text in {"zoom_in", "zoom_out"}:
+            families.add("dolly")
+        elif text.startswith("truck") or text in {"ken_left", "ken_right"}:
+            families.add("truck")
+        elif text.startswith("crane"):
+            families.add("crane")
+        elif text in {"pan", "tilt", "arc"}:
+            families.add(text)
+    check.expect(len(families) >= 2, f"촬영 기법이 두 가지 이상이다: {cameras}")
+    check.expect("dolly" in families or "pan" in families or "truck" in families, "돌리·팬·트럭 중 하나가 있다")
     portrait = next((item for item in (video.get("motion_clips") or []) if item.get("photo") == "007_g_portrait.jpg"), None)
     if portrait:
         check.expect(portrait.get("fit_mode") == "blur_pillar", "세로 사진에 Blur Pillar를 적용한다")

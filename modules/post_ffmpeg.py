@@ -131,13 +131,15 @@ def pass1_grade_clips(project_dir: Path, preset_name: str | None = None) -> dict
         if not source.is_file():
             continue
         # 컷 하나만 처리하는 짧은 명령입니다.
+        look = ""
+        if not item.get("look_applied"):
+            look = f"vignette=angle={angle:.3f},noise=alls={grain}:allf=t,"
         vf = (
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
             f"fps={FPS},"
             f"lut3d=file='{lut_escaped}',"
-            f"vignette=angle={angle:.3f},"
-            f"noise=alls={grain}:allf=t,"
+            f"{look}"
             f"format=yuv420p"
         )
         cmd = [
