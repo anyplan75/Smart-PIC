@@ -17,6 +17,8 @@ Smart-PIC FastAPI 서버.
 
 화면용:
   POST /ui/projects
+  POST /ui/simple-clips
+  POST /ui/open-folder
   POST /projects/{id}/storyboard
   GET  /projects/{id}/preview
   POST /projects/{id}/render
@@ -27,14 +29,19 @@ Smart-PIC FastAPI 서버.
 
 실행:
   python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
+개인용으로 폰·패드가 붙게 하려면:
+  서버켜기.command 를 더블클릭하거나
+  zsh scripts/start-personal-server.sh
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
 import os
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -42,9 +49,9 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from modules.ai_bridge import ai_status, estimate_storyboard_cost
@@ -66,6 +73,7 @@ from server.pipeline import (
 from server.project_store import (
     AUDIO_EXTS,
     IMAGE_EXTS,
+    PROJECTS_DIR,
     ROOT_DIR,
     create_project,
     find_audio,
@@ -73,11 +81,56 @@ from server.project_store import (
     load_project_json,
     resolve_project,
 )
+from server.connect_auth import (
+    HEADER_NAME,
+    codes_match,
+    is_loopback,
+    mac_status,
+    prepare_connect_code,
+    write_status,
+)
 from server.storyboard import default_cards, save_storyboard
 
 # 비밀 값이 있으면 secrets/.env 또는 루트 .env 에서만 읽습니다. 코드에는 넣지 않습니다.
 load_dotenv(ROOT_DIR / "secrets" / ".env")
 load_dotenv(ROOT_DIR / ".env")
+
+
+def prepare_sandbox_mimetypes() -> None:
+    """샌드박스 안에서는 맥 시스템 MIME 목록을 읽지 못할 수 있어, 기본 형식만 직접 넣습니다."""
+    # init(files=[]) 는 빈 목록이어도 시스템 파일을 다시 붙입니다. 그래서 목록 자체를 비웁니다.
+    mimetypes.knownfiles = []
+    mimetypes.init()
+    for ext, mime in {
+        ".html": "text/html",
+        ".htm": "text/html",
+        ".css": "text/css",
+        ".js": "text/javascript",
+        ".mjs": "text/javascript",
+        ".json": "application/json",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+        ".ico": "image/x-icon",
+        ".woff": "font/woff",
+        ".woff2": "font/woff2",
+        ".map": "application/json",
+        ".mp3": "audio/mpeg",
+        ".mp4": "video/mp4",
+        ".wasm": "application/wasm",
+        ".txt": "text/plain",
+    }.items():
+        mimetypes.add_type(mime, ext)
+
+
+prepare_sandbox_mimetypes()
+
+PORT = int(os.getenv("SMARTPIC_PORT", "8765"))
+prepare_connect_code()
+write_status(PORT)
 
 app = FastAPI(
     title="Smart-PIC",
@@ -100,6 +153,60 @@ app.add_middleware(
 )
 
 
+def _request_code(request: Request) -> str:
+    header = request.headers.get(HEADER_NAME) or request.headers.get("X-SmartPIC-Code") or ""
+    query = request.query_params.get("code") or ""
+    return (header or query).strip()
+
+
+def _is_public_path(path: str) -> bool:
+    if path in {"/health", "/pair", "/mac", "/mac/status", "/favicon.ico"}:
+        return True
+    if path.startswith("/assets/"):
+        return True
+    if path in {"/", "/index.html"}:
+        return True
+    return False
+
+
+@app.middleware("http")
+async def connect_guard(request: Request, call_next):
+    """같은 와이파이의 다른 기기는 연결 암호가 있어야 기능을 씁니다."""
+    path = request.url.path
+    client = request.client.host if request.client else ""
+    if path in {"/mac", "/mac/status"} and not is_loopback(client):
+        return JSONResponse({"detail": "맥 안내 화면은 이 맥에서만 볼 수 있습니다."}, status_code=403)
+    if request.method == "OPTIONS" or _is_public_path(path) or is_loopback(client):
+        return await call_next(request)
+    if codes_match(_request_code(request)):
+        return await call_next(request)
+    return JSONResponse({"detail": "연결 암호가 없거나 맞지 않습니다."}, status_code=401)
+
+
+_TYPE_SUFFIX = {
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mp4": ".m4a",
+    "audio/aac": ".aac",
+    "audio/flac": ".flac",
+    "audio/ogg": ".ogg",
+    "audio/aiff": ".aiff",
+    "audio/x-aiff": ".aiff",
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/tiff": ".tif",
+    "image/bmp": ".bmp",
+}
+
+
+def _suffix_from_type(content_type: str | None, allowed: set[str]) -> str:
+    guessed = _TYPE_SUFFIX.get((content_type or "").split(";")[0].strip().lower(), "")
+    return guessed if guessed in allowed else ""
+
+
 def _save_uploads(files: list[UploadFile], dest_dir: Path, allowed: set[str]) -> list[Path]:
     """업로드된 파일을 임시 폴더에 저장합니다."""
     saved: list[Path] = []
@@ -108,7 +215,12 @@ def _save_uploads(files: list[UploadFile], dest_dir: Path, allowed: set[str]) ->
         filename = Path(upload.filename or "upload.bin").name
         suffix = Path(filename).suffix.lower()
         if suffix not in allowed:
-            continue
+            guessed = _suffix_from_type(upload.content_type, allowed)
+            if guessed:
+                filename = f"{Path(filename).stem or 'upload'}{guessed}"
+                suffix = guessed
+            else:
+                continue
         target = dest_dir / filename
         if target.exists():
             target = dest_dir / f"{Path(filename).stem}_{len(saved) + 1}{suffix}"
@@ -150,9 +262,42 @@ def _waveform_peaks(audio_path: Path, buckets: int = 240) -> list[float]:
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    """서버가 살아 있는지 확인합니다."""
-    return {"status": "ok", "service": "Smart-PIC"}
+def health() -> dict[str, str | bool]:
+    """서버가 살아 있는지 확인합니다. 암호 값은 넣지 않습니다."""
+    return {"status": "ok", "service": "Smart-PIC", "needs_code": True}
+
+
+@app.post("/pair")
+async def pair(request: Request) -> dict[str, str | bool]:
+    """아이폰·아이패드가 주소와 연결 암호를 확인할 때 씁니다."""
+    given = _request_code(request)
+    if not given:
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        given = str((payload or {}).get("code") or "").strip()
+    if not codes_match(given):
+        raise HTTPException(status_code=401, detail="연결 암호가 맞지 않습니다.")
+    return {"ok": True, "message": "맥 서버에 연결됐습니다."}
+
+
+@app.get("/mac", response_class=HTMLResponse)
+def mac_page(request: Request) -> HTMLResponse:
+    """맥에서 주소와 연결 암호를 보여 주는 안내 화면입니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="맥 안내 화면은 이 맥에서만 볼 수 있습니다.")
+    html = (Path(__file__).resolve().parent / "mac_page.html").read_text(encoding="utf-8")
+    return HTMLResponse(html)
+
+
+@app.get("/mac/status")
+def mac_page_status(request: Request) -> dict:
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="맥 안내 화면은 이 맥에서만 볼 수 있습니다.")
+    return mac_status(PORT)
 
 
 @app.get("/presets")
@@ -212,11 +357,47 @@ async def api_ui_create_project(
         if audio is not None and audio.filename:
             saved = _save_uploads([audio], tmp_dir / "audio", AUDIO_EXTS)
             audio_path = saved[0] if saved else None
-        if audio_path is None:
-            raise HTTPException(status_code=400, detail="배경음악을 넣어 주세요.")
+            if audio_path is None:
+                raise HTTPException(status_code=400, detail="이 음악 파일은 받을 수 없습니다. mp3, wav, m4a 같은 음악 파일을 넣어 주세요.")
         project_dir = create_project(name, photo_paths, audio_path)
     data = _prepare_ui_project(project_dir, preset, aspect)
     return {"project_id": project_dir.name, "project": data}
+
+
+@app.post("/ui/simple-clips")
+async def api_ui_simple_clips(
+    name: str = Form(""),
+    photos: list[UploadFile] = File(default=[]),
+) -> dict[str, Any]:
+    """사진을 짧은 영상 파일로만 바꿔 폴더에 모읍니다."""
+    from modules.simple_clips import make_simple_clips
+
+    with tempfile.TemporaryDirectory(prefix="smartpic_simple_") as tmp:
+        tmp_dir = Path(tmp)
+        photo_paths = _save_uploads(photos or [], tmp_dir / "photos", IMAGE_EXTS)
+        if not photo_paths:
+            raise HTTPException(status_code=400, detail="사진을 한 장 이상 넣어 주세요.")
+        try:
+            return make_simple_clips(photo_paths, name)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/ui/open-folder")
+def api_ui_open_folder(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """맥에서만, 결과 폴더를 Finder로 엽니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 폴더를 열 수 있습니다.")
+    target = Path(str(payload.get("path") or "")).resolve()
+    try:
+        target.relative_to(PROJECTS_DIR.resolve())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="결과 폴더만 열 수 있습니다.") from exc
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="결과 폴더가 없습니다.")
+    subprocess.run(["open", str(target)], check=False)
+    return {"ok": True, "path": str(target)}
 
 
 @app.post("/projects/{project_id}/storyboard")
@@ -257,7 +438,8 @@ def api_preview(project_id: str) -> dict[str, Any]:
         "cuts": (data.get("audio") or {}).get("cuts") or [],
         "duration_sec": (data.get("audio") or {}).get("duration_sec") or 0,
         "waveform": peaks,
-        "audio_url": f"/projects/{project_id}/media/audio",
+        "audio_url": f"/projects/{project_id}/media/audio" if audio_path else "",
+        "has_audio": audio_path is not None,
     }
 
 
@@ -531,8 +713,11 @@ def run() -> None:
     """python -m server.main 으로 서버를 켤 때 사용합니다."""
     import uvicorn
 
-    host = os.getenv("SMARTPIC_HOST", "127.0.0.1")
+    personal = os.getenv("SMARTPIC_PERSONAL", "").strip() in {"1", "true", "yes", "on"}
+    default_host = "0.0.0.0" if personal else "127.0.0.1"
+    host = os.getenv("SMARTPIC_HOST", default_host)
     port = int(os.getenv("SMARTPIC_PORT", "8765"))
+    write_status(port)
     uvicorn.run("server.main:app", host=host, port=port, reload=False)
 
 

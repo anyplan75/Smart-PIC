@@ -1,7 +1,7 @@
 # Smart-PIC — 에이전트 안내
 
 사진과 음악을 받아 프로젝트 폴더를 만들고, 사진을 전처리한 뒤 음악에 맞춰 컷을 나누고, 최종 영상(`output/final.mp4`)과 Final Cut 타임라인(`output/timeline.fcpxml`)까지 만드는 도구입니다.
-Python + FastAPI 백엔드와 React + Vite 다섯 단계 화면이 있습니다. 아이폰 앱은 그 화면을 감싼 것이고, 영상은 맥 서버가 만듭니다.
+Python + FastAPI 백엔드와 짧은 기본 화면이 있습니다. 사진을 넣고, 필요하면 음악을 고른 뒤 바로 결과를 받습니다. 스토리보드와 세부 설정은 필요할 때만 엽니다. 앱은 맥·폰·패드 세 개입니다. 영상은 맥에서만 만듭니다. 폰과 패드는 그 기기에서 되는 2D 작업만 합니다.
 
 ## 먼저 읽을 것
 
@@ -32,7 +32,7 @@ AI 열쇠는 `secrets/.env`의 `RUNWAY_API_KEY`에만 둡니다. 유료 호출�
 
 화면 개발은 서버를 켠 뒤 `http://127.0.0.1:5173`을 엽니다.
 
-아이폰 앱은 `cd app && npm run build && npx cap sync ios` 뒤에 시뮬레이터로 엽니다. Xcode 명령 앞에는 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`를 붙입니다. App Store 내보내기와 업로드는 `scripts/ios-testflight-upload.sh`를 쓰고, 열쇠는 `~/.appstoreconnect/private_keys`만 읽습니다. 열쇠 값은 출력하지 않습니다.
+맥 앱은 `scripts/build-mac-app.sh`로 만든 뒤 `Smart-PIC.app`을 더블클릭합니다. 폰은 `phone/`, 패드는 `pad/`에서 `npm run build && npx cap sync ios` 뒤에 시뮬레이터로 엽니다. Xcode 명령 앞에는 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`를 붙입니다. 예전 합친 앱 내보내기는 `scripts/ios-testflight-upload.sh`를 쓰고, 열쇠는 `~/.appstoreconnect/private_keys`만 읽습니다. 열쇠 값은 출력하지 않습니다.
 
 기본 `python3`가 3.15이면 위처럼 `python3.12`로 가상환경을 만듭니다. 과학 계산 묶음이 3.15용으로 아직 없을 수 있습니다.
 영상 만들기는 FFmpeg가 필요합니다.

@@ -25,6 +25,7 @@ button, input, select {
   padding: max(24px, env(safe-area-inset-top)) 20px max(48px, env(safe-area-inset-bottom));
 }
 h1 { margin: 0 0 8px; font-size: 28px; }
+h2 { margin: 0 0 8px; font-size: 22px; }
 .lead { color: var(--muted); margin-bottom: 20px; }
 .steps {
   display: flex;
@@ -51,7 +52,7 @@ h1 { margin: 0 0 8px; font-size: 28px; }
   padding: 20px;
 }
 label { display: block; margin: 12px 0 6px; color: var(--muted); }
-input[type="text"], input[type="number"], select {
+input[type="text"], input[type="number"], input[type="password"], select {
   width: 100%;
   padding: 10px 12px;
   border-radius: 10px;
@@ -79,7 +80,8 @@ input[type="file"] {
 button {
   border: 0;
   border-radius: 10px;
-  padding: 10px 14px;
+  padding: 12px 16px;
+  min-height: 44px;
   background: var(--accent);
   color: #1b140e;
   cursor: pointer;
@@ -102,6 +104,16 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   background: #1a1511;
 }
 .card img { width: 120px; height: 80px; object-fit: cover; border-radius: 8px; }
+.card.picked { border-color: var(--accent); }
+.card { content-visibility: auto; contain-intrinsic-size: 120px; }
+.batch {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 14px;
+  background: #1a1511;
+}
+.pick { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
 .note { color: var(--accent); margin-top: 8px; }
 .budget {
   border: 1px solid var(--line);
@@ -136,3 +148,43 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .progress > div { height: 100%; background: var(--ok); }
 video { width: 100%; max-height: 480px; background: #000; border-radius: 12px; }
 .error { color: var(--danger); }
+.ok { color: var(--ok); }
+.connect-panel { margin-bottom: 16px; }
+.mode-grid { display: grid; gap: 12px; }
+.mode-card {
+  display: grid;
+  gap: 8px;
+  text-align: left;
+  background: #1a1511;
+  color: var(--text);
+  border: 1px solid var(--line);
+  padding: 16px;
+}
+.mode-card strong { color: var(--accent); font-size: 18px; }
+.mode-card span { color: var(--muted); font-weight: 400; }
+.preview-stage {
+  overflow: hidden;
+  border-radius: 12px;
+  background: #000;
+}
+.kenburns {
+  animation: kenburns 2.8s ease-in-out both;
+}
+.kenburns.soft { animation-duration: 2.8s; animation-name: kenburns-soft; }
+@keyframes kenburns {
+  from { transform: scale(1); }
+  to { transform: scale(1.12); }
+}
+@keyframes kenburns-soft {
+  from { transform: scale(1); }
+  to { transform: scale(1.05); }
+}
+@media (min-width: 768px) {
+  .app { padding-left: 36px; padding-right: 36px; }
+  .cards { grid-template-columns: 1fr 1fr; }
+  .card { grid-template-columns: 160px 1fr; }
+  .card img { width: 160px; height: 100px; }
+  .preview-photo { max-height: 480px; }
+  .mode-grid { grid-template-columns: 1fr 1fr; }
+  video { max-height: 560px; }
+}

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Smart-PIC 맥 서버</title>
+    <style>
+      :root {
+        --bg: #14110e;
+        --panel: #221c17;
+        --line: #3b322a;
+        --text: #f4ece3;
+        --muted: #cbbba9;
+        --accent: #e0a15a;
+        --ok: #8fbf7a;
+        font-family: "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+      }
+      body { margin: 0; background: var(--bg); color: var(--text); }
+      main { max-width: 760px; margin: 0 auto; padding: 32px 20px 48px; }
+      h1 { margin: 0 0 8px; }
+      p { color: var(--muted); line-height: 1.5; }
+      .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 20px; margin-top: 16px; }
+      .code { font-size: 42px; letter-spacing: 8px; color: var(--accent); margin: 8px 0; }
+      .url { font-size: 22px; color: var(--ok); word-break: break-all; }
+      ol { padding-left: 20px; color: var(--text); }
+      .warn { color: var(--accent); }
+      a { color: var(--accent); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Smart-PIC 맥 서버</h1>
+      <p>이 화면은 맥에서만 엽니다. 아이폰과 아이패드에는 아래 주소와 연결 암호를 넣습니다.</p>
+      <div class="panel">
+        <div>연결 암호</div>
+        <div class="code" id="code">------</div>
+        <p id="source">서버가 켜지면 암호가 여기에 나타납니다.</p>
+      </div>
+      <div class="panel">
+        <div>폰·패드에 넣을 주소</div>
+        <div id="urls"><p>와이파이 주소를 찾는 중입니다.</p></div>
+        <p class="warn" id="note">127.0.0.1은 실제 아이폰과 아이패드에서 쓸 수 없습니다.</p>
+      </div>
+      <div class="panel">
+        <strong>연결 방법</strong>
+        <ol>
+          <li>맥과 아이폰·아이패드를 같은 와이파이에 둡니다.</li>
+          <li>아이폰 또는 아이패드에서 Smart-PIC 앱을 엽니다.</li>
+          <li>위에 나온 와이파이 주소와 연결 암호를 넣고 <b>연결하기</b>를 누릅니다.</li>
+          <li>연결에 성공하면 다섯 단계 화면으로 사진을 올립니다.</li>
+        </ol>
+        <p>이 맥 브라우저에서도 다섯 단계를 쓰려면 <a href="/" id="local-link">이 맥 화면</a>을 엽니다.</p>
+      </div>
+    </main>
+    <script>
+      async function refresh() {
+        const response = await fetch("/mac/status");
+        if (!response.ok) {
+          document.getElementById("source").textContent = "이 화면은 맥에서만 볼 수 있습니다.";
+          return;
+        }
+        const data = await response.json();
+        document.getElementById("code").textContent = data.code || "------";
+        document.getElementById("source").textContent = data.code_source_label || "";
+        document.getElementById("note").textContent = data.note_localhost || "";
+        const box = document.getElementById("urls");
+        box.innerHTML = "";
+        const urls = data.lan_urls || [];
+        if (!urls.length) {
+          box.innerHTML = "<p>와이파이 주소를 찾지 못했습니다. 맥이 와이파이에 연결됐는지 확인해 주세요.</p>";
+        } else {
+          urls.forEach((url) => {
+            const line = document.createElement("div");
+            line.className = "url";
+            line.textContent = url;
+            box.appendChild(line);
+          });
+        }
+        document.getElementById("local-link").href = data.local_url || "/";
+      }
+      refresh();
+      setInterval(refresh, 4000);
+    </script>
+  </body>
+</html>

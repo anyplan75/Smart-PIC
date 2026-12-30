@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -319,11 +320,14 @@ def _apply_titles_and_letterbox(
 def _mix_audio(project_dir: Path, duration: float, cut_starts: list[float]) -> Path:
     """배경음악과 전환 효과음을 합칩니다."""
     audio_path = find_audio(project_dir)
-    if audio_path is None:
-        raise FileNotFoundError("배경음악이 없습니다.")
     work = project_dir / "output"
     work.mkdir(parents=True, exist_ok=True)
     mixed_wav = work / "mixed.wav"
+    if audio_path is None:
+        # 음악이 없으면 무음으로 길이만 맞춥니다.
+        silent = np.zeros((max(1, int(round(duration * 48000))), 2), dtype=np.float32)
+        sf.write(str(mixed_wav), silent, 48000)
+        return mixed_wav
 
     bgm, sr = sf.read(str(audio_path), always_2d=True)
     # 모노/스테레오를 스테레오로 맞춥니다.
@@ -469,7 +473,11 @@ def pass2_assemble(project_dir: Path, preset_name: str | None = None) -> dict[st
     cut_starts = [float(cut.get("start") or 0.0) for cut in ((data.get("audio") or {}).get("cuts") or [])]
     mixed = _mix_audio(project_dir, target_duration, cut_starts)
     normalized = output_dir / "final_audio.wav"
-    _loudnorm_and_fade(mixed, normalized, target_duration)
+    if find_audio(project_dir) is None:
+        # 음악이 없으면 무음을 그대로 쓰고, 소리 크기 맞추기는 건너뜁니다.
+        shutil.copyfile(mixed, normalized)
+    else:
+        _loudnorm_and_fade(mixed, normalized, target_duration)
 
     final_path = output_dir / "final.mp4"
     # 영상과 소리를 마지막에 한 번만 합칩니다.

@@ -304,14 +304,50 @@ def analyze_project(project_dir: Path) -> dict[str, Any]:
     cut_max = float(settings.get("cut_max_sec") or CUT_MAX)
 
     if audio_path is None:
+        cuts: list[dict[str, Any]] = []
+        start = 0.0
+        for index, photo in enumerate(photos):
+            end = start + 3.0
+            cuts.append(
+                {
+                    "index": index,
+                    "photo": photo.get("preprocessed_name") or photo.get("raw_name"),
+                    "start": round(start, 3),
+                    "end": round(end, 3),
+                    "duration": 3.0,
+                    "section": "body",
+                    "focus_x": photo.get("focus_x"),
+                    "focus_y": photo.get("focus_y"),
+                }
+            )
+            start = end
         data["audio"] = {
             "ok": False,
             "reason": "audio/ 폴더에 음악 파일이 없습니다.",
+            "duration_sec": round(start, 3),
+            "cuts": cuts,
         }
-        notes.append("음악 파일이 없어 오디오 분석을 건너뛰었습니다.")
+        notes.append("음악이 없어 사진마다 3초씩 보여 줍니다.")
         data["notes"] = _unique_notes(notes)
         data["status"] = data.get("status") or "preprocessed"
         save_project_json(project_dir, data)
+        output_dir = project_dir / "output"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        import json
+
+        with (output_dir / "timeline.json").open("w", encoding="utf-8") as handle:
+            json.dump(
+                {
+                    "project_id": data.get("project_id"),
+                    "duration_sec": data["audio"]["duration_sec"],
+                    "bpm": 0,
+                    "cuts": cuts,
+                    "timing_constraints": {"reason": "음악 없음"},
+                },
+                handle,
+                ensure_ascii=False,
+                indent=2,
+            )
         return data
 
     try:
