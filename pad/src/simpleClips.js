@@ -1,7 +1,10 @@
 /* 사진을 2D로 움직이는 영상으로 만듭니다. 캔버스는 소수점 위치까지 그립니다. */
 
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { drawMotionFrame, motionProgress } from "./motions";
 import { presetFilter } from "./looks";
+
+const PhotosSave = registerPlugin("PhotosSave");
 
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -115,4 +118,31 @@ export function downloadBlob(blob, filename) {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || "");
+      const comma = text.indexOf(",");
+      resolve(comma >= 0 ? text.slice(comma + 1) : text);
+    };
+    reader.onerror = () => reject(new Error("영상 자료를 읽지 못했습니다."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** 패드 앱에서는 사진 앱에 넣고, 브라우저 미리보기에서만 파일로 받습니다. */
+export async function saveFilm(blob, filename) {
+  if (Capacitor.isNativePlatform()) {
+    if (!String(filename).toLowerCase().endsWith(".mp4") && !String(filename).toLowerCase().endsWith(".mov")) {
+      throw new Error("사진 앱에는 mp4 영상만 저장할 수 있습니다.");
+    }
+    const data = await blobToBase64(blob);
+    await PhotosSave.saveVideo({ data, filename });
+    return "사진 앱에 저장했습니다.";
+  }
+  downloadBlob(blob, filename);
+  return "미리보기에서는 파일로 내려받았습니다. 패드 앱에서는 사진 앱에 저장합니다.";
 }

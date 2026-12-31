@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { cardsToFilm, downloadBlob } from "./simpleClips";
+import { cardsToFilm, saveFilm } from "./simpleClips";
 import { TECHNIQUES, PACKAGES, SPEEDS, applyPackage, familyOf, motionLabel } from "./motions";
 import { ASPECTS } from "./looks";
 import PreviewStage from "./PreviewStage";
@@ -116,8 +116,8 @@ export default function App() {
       const clip = await cardsToFilm(cards, look, audioUrl, (ratio) => {
         setNote(`시네마틱 영상을 만드는 중입니다. ${Math.round(ratio * 100)}%`);
       });
-      downloadBlob(clip.blob, `Smart-PIC.${clip.ext}`);
-      setNote("시네마틱 영상을 저장했습니다.");
+      const saved = await saveFilm(clip.blob, `Smart-PIC.${clip.ext}`);
+      setNote(saved);
     } catch (err) {
       setNote(String(err.message || err));
     } finally {
