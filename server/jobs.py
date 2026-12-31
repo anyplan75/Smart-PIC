@@ -152,18 +152,7 @@ def _run_prepare(project_id: str, project_dir: Path) -> None:
         data = apply_card_durations(data)
         save_project_json(project_dir, data)
         data = _ensure_cards(project_dir)
-        _progress(project_id, "analyze", 1, 1, "사진을 보고 촬영 기법을 고릅니다")
-        try:
-            from modules.ai_director import recommend_project
-
-            data = recommend_project(project_dir)
-        except Exception as exc:
-            from modules.ai_director import public_recommend_error
-
-            notes = list(data.get("notes") or [])
-            notes.append(public_recommend_error(exc))
-            data["notes"] = notes
-            save_project_json(project_dir, data)
+        # 시나리오는 세부 모드의 단추를 눌렀을 때만 제미나이에 묻습니다.
         _progress(project_id, "analyze", 1, 1, "사진과 음악 분석이 끝났습니다")
         _update(
             project_id,
@@ -301,6 +290,12 @@ def _run_review_action(project_id: str, project_dir: Path, action: str, clip_ind
         if action == "finish":
             _update(project_id, status="running", cancel=False, percent=85, message="검수가 끝나 영상을 합칩니다")
             _finish_outputs(project_id, project_dir, story.get("preset"))
+            final_path = project_dir / "output" / "final.mp4"
+            if final_path.is_file():
+                try:
+                    copy_cut_file(project_dir, final_path)
+                except OSError:
+                    pass
             return
         raise RuntimeError("알 수 없는 검수 작업입니다.")
     except JobCancelled:
@@ -525,7 +520,7 @@ def _run_cut_job(project_id: str, project_dir: Path, indexes: list[int] | None) 
 
 
 def _run_join_job(project_id: str, project_dir: Path) -> None:
-    """사진별 컷을 이어서 긴 영상 하나를 만듭니다. 마무리 문구는 넣지 않습니다."""
+    """사진별 컷을 이어서 긴 영상 하나를 만듭니다. 마무리 문구는 사용자가 적었을 때만 넣습니다."""
     try:
         _update(project_id, status="running", cancel=False, error="", percent=1, message="긴 영상을 준비합니다")
         data = load_project_json(project_dir)

@@ -2,8 +2,9 @@
 스토리보드에 적힌 사진별 설정으로 컷을 만듭니다.
 
 사진마다 촬영 기법, 속도, 움직임 방식, 핸드헬드를 적용합니다.
-예전 2.5D나 AI 실패는 이동이 너무 작아 멈추지 않도록, 새 2D 움직임으로 바꿉니다.
-AI 호출이 실패해도 전체 작업은 멈추지 않습니다.
+2D 컷은 새 움직임 엔진으로 만듭니다.
+세부 모드에서 2.5D나 AI를 고르면 그 방식으로 만듭니다.
+AI 호출이 실패하거나 유료 호출이 꺼져 있으면 2.5D로 바꾸고, 전체 작업은 멈추지 않습니다.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from modules.camera_moves import (
     normalize_speed,
     pick_auto_camera,
 )
+from modules.depth_25d import DepthEstimator, choose_depth_model, render_25d_clip
 from modules.motion_2d import FPS, render_clip
 from modules.presets import get_preset, output_size, project_aspect
 from server.project_store import load_project_json, save_project_json
@@ -93,10 +95,7 @@ def render_storyboard_clips(
     clips_dir = project_dir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
 
-    # 예전 2.5D는 이동이 너무 작아 컷이 멈춘 것처럼 보였습니다.
-    # 맥 촬영 컷은 방식 이름과 상관없이 새 2D 움직임으로 만듭니다.
-    # 2.5D 엔진 파일은 예전 명령줄 작업을 위해 그대로 둡니다.
-
+    estimator: DepthEstimator | None = None
     rendered: list[dict[str, Any]] = []
     reused_count = 0
     processed_count = 0
@@ -155,7 +154,8 @@ def render_storyboard_clips(
                 and str(prev.get("motion_style") or "연속 흐름") == motion_style
                 and str(prev.get("camera") or camera) == camera
                 and bool(prev.get("handheld")) == handheld
-                and str(prev.get("engine") or "") == ENGINE_ID
+                and str(prev.get("mode") or "2d") == mode
+                and str(prev.get("engine") or "") == ("parallax_25d" if mode == "25d" else ENGINE_ID)
                 and int(prev.get("width") or width) == width
                 and int(prev.get("height") or height) == height
             ):
@@ -189,17 +189,41 @@ def render_storyboard_clips(
                     _append_ai_log(project_dir, f"컷 {index + 1} AI 생성 성공")
                 except (AiBridgeError, Exception) as exc:
                     fallback_reason = str(exc) or "AI 생성에 실패했습니다."
-                    notes.append(f"{index + 1}번째 컷: {fallback_reason} 새 2D 움직임으로 바꿨습니다.")
-                    _append_ai_log(project_dir, f"컷 {index + 1} AI 실패 → 2D 대체: {fallback_reason}")
-                    mode = "2d"
+                    notes.append(f"{index + 1}번째 컷: {fallback_reason} 2.5D로 바꿨습니다.")
+                    _append_ai_log(project_dir, f"컷 {index + 1} AI 실패 → 2.5D 대체")
+                    mode = "25d"
                     if progress:
-                        progress("motion", index, total, f"{index + 1}번째 컷을 2D 움직임으로 바꿉니다")
+                        progress("motion", index, total, f"{index + 1}번째 컷을 2.5D로 바꿉니다")
 
             if mode == "25d":
-                notes.append(f"{index + 1}번째 컷: 예전 2.5D 대신 새 2D 움직임으로 만들었습니다.")
-                mode = "2d"
+                try:
+                    if estimator is None:
+                        size, _note = choose_depth_model("small")
+                        estimator = DepthEstimator(size)
+                    info = render_25d_clip(
+                        photo_path,
+                        clip_path,
+                        duration,
+                        focus_x,
+                        focus_y,
+                        width,
+                        height,
+                        estimator,
+                        "opencv",
+                        float(card.get("focus_blur") or 0) > 0,
+                        intensity,
+                        camera,
+                        handheld,
+                        depth_strength=float(card.get("depth_strength") if card.get("depth_strength") not in (None, "") else 50),
+                        focus_blur=float(card.get("focus_blur") or 0),
+                    )
+                except Exception as exc:
+                    notes.append(f"{index + 1}번째 컷: 2.5D를 만들지 못해 2D로 바꿨습니다.")
+                    _append_ai_log(project_dir, f"컷 {index + 1} 2.5D 실패 → 2D")
+                    mode = "2d"
+                    _ = exc
 
-            if mode != "ai":
+            if mode == "2d" or (mode != "ai" and mode != "25d"):
                 info = render_clip(
                     photo_path,
                     clip_path,
@@ -232,11 +256,14 @@ def render_storyboard_clips(
             info["handheld"] = handheld
             info["speed"] = speed
             info["motion_style"] = motion_style
-            info["engine"] = ENGINE_ID
+            info["engine"] = "parallax_25d" if mode == "25d" else ENGINE_ID
             rendered.append(info)
             processed_count += 1
             if progress:
                 progress("motion", index + 1, total, f"{index + 1}번째 컷을 저장했습니다")
+
+    if estimator is not None:
+        estimator.close()
 
     if only_index is not None:
         merged = {}

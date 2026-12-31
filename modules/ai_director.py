@@ -135,10 +135,11 @@ def recommend_project(project_dir: Path) -> dict[str, Any]:
         camera = normalize_camera(rec.get("camera") or card.get("camera") or "dolly_in")
         if camera not in CAMERA_MOVES:
             camera = "dolly_in"
-        # 추천이 2.5D나 AI를 골라도, 컷은 새 2D 움직임으로 만듭니다.
-        # 예전 2.5D는 이동이 너무 작아 화면이 멈춘 것처럼 보였습니다.
-        mode = "2d"
-        _ = _safe_mode(rec.get("mode") or card.get("mode") or "2d")
+        mode = _safe_mode(rec.get("mode") or card.get("mode") or "2d")
+        if mode == "ai":
+            ai_used += 1
+            if ai_used > MAX_AI_CUTS:
+                mode = "25d"
         next_cards.append(
             {
                 **card,
@@ -157,6 +158,8 @@ def recommend_project(project_dir: Path) -> dict[str, Any]:
         )
 
     intro = str(advice.get("intro_title") or story.get("intro_title") or data.get("name") or "").strip()
+    # 마무리 문구는 모델이 채워도 기본 화면은 비워 두고, 사용자가 고칠 수 있게 추천만 남깁니다.
+    scenario = advice.get("scenario") if isinstance(advice.get("scenario"), dict) else story.get("scenario")
     from server.storyboard import save_storyboard
 
     saved = save_storyboard(
@@ -166,6 +169,8 @@ def recommend_project(project_dir: Path) -> dict[str, Any]:
             "aspect": story.get("aspect") or "16:9",
             "cards": next_cards,
             "intro_title": intro[:40],
+            "outro_text": str(story.get("outro_text") or ""),
+            "scenario": scenario,
             "budget_krw": story.get("budget_krw"),
             "cinematic_auto": False,
             "lock_durations": True,
@@ -175,8 +180,9 @@ def recommend_project(project_dir: Path) -> dict[str, Any]:
     saved_story = dict(saved.get("storyboard") or {})
     saved_story["director"] = {
         "model": FLASH_MODEL,
-        "ai_count": ai_used,
+        "ai_count": min(ai_used, MAX_AI_CUTS),
         "note": "핵심 컷만 AI 생성을 추천했습니다.",
+        "outro_suggestion": str(advice.get("outro_text") or "").strip()[:40],
     }
     saved["storyboard"] = saved_story
     save_project_json(project_dir, saved)
@@ -194,13 +200,20 @@ def _ask_flash(project_dir: Path, photos: list[dict[str, Any]]) -> dict[str, Any
     client = genai.Client(api_key=os.environ[ENV_NAME])
     parts: list[Any] = [
         (
+            "사진을 보고 기승전결 시나리오를 짜세요. "
             "사진마다 촬영 기법 하나와 방식 하나를 고르세요. "
-            "촬영 기법은 dolly_in, dolly_out, truck_left, truck_right, pan, tilt, glide, rotate_zoom, perspective, impact_zoom, handheld 중 하나입니다. "
-            "방식은 2d 입니다. 컷은 화면 비율에 맞춘 뒤 천천히 움직이는 2D 촬영입니다. "
-            "짧은 한국어 도입 제목도 지으세요. "
+            "촬영 기법은 dolly_in, dolly_out, truck_left, truck_right, pan, tilt, glide, rotate_zoom, perspective, impact_zoom 중 하나입니다. "
+            "방식은 2d, 25d, ai 중 하나입니다. AI는 핵심 컷만 고르세요. "
+            "짧은 한국어 도입 제목과 구간 자막을 지으세요. 마무리 문구는 추천만 하고 비워 두어도 됩니다. "
             "JSON만 답하세요. 형식: "
             '{"photos":[{"photo":"파일이름","camera":"pan","mode":"2d"}],'
-            '"intro_title":"제목"}'
+            '"intro_title":"제목",'
+            '"outro_text":"",'
+            '"scenario":{"sections":['
+            '{"id":"intro","mood":"분위기","pace":"느림","caption":"자막"},'
+            '{"id":"develop","mood":"분위기","pace":"보통","caption":"자막"},'
+            '{"id":"climax","mood":"분위기","pace":"빠름","caption":"자막"},'
+            '{"id":"outro","mood":"분위기","pace":"느림","caption":"자막"}]}}'
         )
     ]
     for photo in photos:

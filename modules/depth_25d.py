@@ -346,6 +346,8 @@ def render_25d_clip(
     handheld: bool = False,
     grain: int = 8,
     vignette: float = 0.35,
+    depth_strength: float = 50.0,
+    focus_blur: float = 0.0,
 ) -> dict[str, Any]:
     """사진 한 장으로 2.5D 컷을 만들고, 끝나면 메모리를 비웁니다."""
     with Image.open(photo_path) as pil:
@@ -419,11 +421,13 @@ def render_25d_clip(
             t = i / float(frame_count - 1)
             eased = float(ease_in_out(t))
             state = motion_state(camera_name, eased, intensity, focus_x, focus_y, handheld, i)
-            # 앞쪽은 더 많이, 뒤쪽은 조금. 이동 폭은 예전의 20~30%입니다.
-            bg_dx = state["bg_dx"] * PARALLAX_SCALE
-            bg_dy = state["bg_dy"] * PARALLAX_SCALE
-            fg_dx = state["fg_dx"] * PARALLAX_SCALE
-            fg_dy = state["fg_dy"] * PARALLAX_SCALE
+            # 깊이 강도 50이면 기본 이동 폭입니다. 0에 가까우면 거의 멈추고, 100이면 두 배로 움직입니다.
+            strength = max(0.0, min(100.0, float(depth_strength))) / 50.0
+            scale = PARALLAX_SCALE * strength
+            bg_dx = state["bg_dx"] * scale
+            bg_dy = state["bg_dy"] * scale
+            fg_dx = state["fg_dx"] * scale
+            fg_dy = state["fg_dy"] * scale
             bg = _zoom_image(background, state["bg_zoom"])
             bg = _shift_image(bg, dx=bg_dx, dy=bg_dy)
             fg = _zoom_image(canvas, state["fg_zoom"])
@@ -431,8 +435,10 @@ def render_25d_clip(
             mask = _zoom_image(fg_mask, state["fg_zoom"])
             mask = _shift_image(mask, dx=fg_dx, dy=fg_dy)
             a = (mask.astype(np.float32) / 255.0)[..., None]
-            if virtual_focus:
-                blur = cv2.GaussianBlur(bg, (0, 0), sigmaX=3.5)
+            blur_amount = max(0.0, min(100.0, float(focus_blur)))
+            if virtual_focus or blur_amount > 0:
+                sigma = 1.2 + (blur_amount / 100.0) * 6.0 if blur_amount > 0 else 3.5
+                blur = cv2.GaussianBlur(bg, (0, 0), sigmaX=sigma)
                 depth_shift = _shift_image(depth, dx=bg_dx, dy=bg_dy)
                 far = np.clip(np.abs(depth_shift - focus_depth) * 1.6, 0.0, 1.0)[..., None]
                 bg = (bg.astype(np.float32) * (1.0 - far) + blur.astype(np.float32) * far).astype(np.uint8)
@@ -460,7 +466,9 @@ def render_25d_clip(
         "camera": camera_name,
         "inpaint": used_inpaint,
         "inpaint_note": inpaint_note,
-        "virtual_focus": bool(virtual_focus),
+        "virtual_focus": bool(virtual_focus) or float(focus_blur) > 0,
+        "depth_strength": float(depth_strength),
+        "focus_blur": float(focus_blur),
         "intensity": intensity or "보통",
         "handheld": bool(handheld),
         "look_applied": True,

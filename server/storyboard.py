@@ -23,6 +23,33 @@ from modules.presets import list_preset_names, normalize_aspect
 from server.project_store import load_project_json, save_project_json
 
 
+SECTION_IDS = ("intro", "develop", "climax", "outro")
+SECTION_LABELS = {"intro": "도입", "develop": "전개", "climax": "절정", "outro": "마무리"}
+
+
+def _clean_scenario(raw: Any) -> dict[str, Any]:
+    """기승전결 분위기, 전환 속도, 구간 자막을 저장할 모양으로 맞춥니다."""
+    source = raw if isinstance(raw, dict) else {}
+    sections_in = source.get("sections") if isinstance(source.get("sections"), list) else []
+    by_id = {str(item.get("id") or ""): item for item in sections_in if isinstance(item, dict)}
+    sections = []
+    for section_id in SECTION_IDS:
+        item = by_id.get(section_id) or {}
+        pace = str(item.get("pace") or "보통")
+        if pace not in {"느림", "보통", "빠름"}:
+            pace = "보통"
+        sections.append(
+            {
+                "id": section_id,
+                "label": SECTION_LABELS[section_id],
+                "mood": str(item.get("mood") or "").strip()[:40],
+                "pace": pace,
+                "caption": str(item.get("caption") or "").strip()[:80],
+            }
+        )
+    return {"sections": sections}
+
+
 def default_cards(photos: list[dict[str, Any]], auto_camera: bool = True) -> list[dict[str, Any]]:
     cards = []
     for index, photo in enumerate(photos):
@@ -109,9 +136,17 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
         except (TypeError, ValueError):
             duration = 3.0
         duration = max(0.8, min(12.0, duration))
+        try:
+            depth_strength = float(card.get("depth_strength") if card.get("depth_strength") not in (None, "") else 50)
+        except (TypeError, ValueError):
+            depth_strength = 50.0
+        try:
+            focus_blur = float(card.get("focus_blur") if card.get("focus_blur") not in (None, "") else 0)
+        except (TypeError, ValueError):
+            focus_blur = 0.0
         saved_card = {
             "photo": name,
-            "mode": "2d",
+            "mode": mode,
             "intensity": intensity,
             "speed": speed,
             "motion_style": motion_style,
@@ -119,14 +154,15 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
             "camera_family": camera_family(camera),
             "handheld": handheld,
             "duration": round(duration, 2),
+            "depth_strength": round(max(0.0, min(100.0, depth_strength)), 1),
+            "focus_blur": round(max(0.0, min(100.0, focus_blur)), 1),
         }
         recommended_camera = str(card.get("recommended_camera") or "")
         recommended_mode = str(card.get("recommended_mode") or "")
         if recommended_camera:
             saved_card["recommended_camera"] = normalize_camera(recommended_camera)
         if recommended_mode in {"2d", "25d", "ai"}:
-            # 추천 방식은 기록만 하고, 실제 컷은 새 2D 움직임으로 만듭니다.
-            saved_card["recommended_mode"] = "2d"
+            saved_card["recommended_mode"] = recommended_mode
         cards.append(saved_card)
         ordered_photos.append(by_name[name])
         seen.add(name)
@@ -152,7 +188,15 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
     if preset not in list_preset_names():
         preset = "따뜻한 필름"
     aspect = normalize_aspect(payload.get("aspect") or (data.get("storyboard") or {}).get("aspect"))
-    intro_title = str(payload.get("intro_title") if payload.get("intro_title") is not None else (data.get("storyboard") or {}).get("intro_title") or data.get("name") or "")
+    previous = data.get("storyboard") or {}
+    intro_title = str(payload.get("intro_title") if payload.get("intro_title") is not None else previous.get("intro_title") or data.get("name") or "")
+    # 마무리 문구는 기본값을 비워 둡니다. 사용자가 적었을 때만 저장합니다.
+    if payload.get("outro_text") is not None:
+        outro_text = str(payload.get("outro_text") or "").strip()
+    else:
+        outro_text = str(previous.get("outro_text") or "").strip()
+    scenario_in = payload.get("scenario") if isinstance(payload.get("scenario"), dict) else previous.get("scenario")
+    scenario = _clean_scenario(scenario_in)
     package = normalize_package(payload.get("package") or (data.get("storyboard") or {}).get("package"))
     if payload.get("apply_package"):
         cards = apply_package_to_cards(cards, package)
@@ -174,6 +218,8 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
         "fit": fit,
         "package": package,
         "intro_title": intro_title,
+        "outro_text": outro_text,
+        "scenario": scenario,
         "inpaint": str(payload.get("inpaint") or "opencv"),
         "virtual_focus": bool(payload.get("virtual_focus")),
         "cards": cards,

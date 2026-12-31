@@ -520,6 +520,46 @@ def api_cut_save_one(project_id: str, filename: str, request: Request) -> dict[s
     return {"ok": True, "file": name, "saved_path": str(saved), "save_dir": cut_save_status()["path"]}
 
 
+@app.post("/projects/{project_id}/audio")
+async def api_project_audio(project_id: str, audio: UploadFile = File(...)) -> dict[str, Any]:
+    """세부 모드에서 고른 배경음악을 프로젝트에 넣습니다."""
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    suffix = Path(audio.filename or "").suffix.lower()
+    if suffix not in AUDIO_EXTS:
+        raise HTTPException(status_code=400, detail="이 음악 파일은 받을 수 없습니다.")
+    audio_dir = project_dir / "audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    for old in audio_dir.iterdir():
+        if old.is_file():
+            old.unlink()
+    dest = audio_dir / f"source{suffix}"
+    dest.write_bytes(await audio.read())
+    data = load_project_json(project_dir)
+    data["audio_file"] = f"audio/{dest.name}"
+    save_project_json(project_dir, data)
+    analyze_project(project_dir)
+    return {"project_id": project_id, "project": load_project_json(project_dir)}
+
+
+@app.post("/projects/{project_id}/scenario")
+def api_scenario(project_id: str) -> dict[str, Any]:
+    """세부 모드: 제미나이가 사진을 보고 시나리오와 컷 추천을 채웁니다. 열쇠 값은 돌려주지 않습니다."""
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    from modules.ai_director import public_recommend_error, recommend_project
+
+    try:
+        data = recommend_project(project_dir)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=public_recommend_error(exc)) from exc
+    return {"project_id": project_id, "project": data}
+
+
 @app.post("/projects/{project_id}/storyboard")
 def api_storyboard(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     try:
