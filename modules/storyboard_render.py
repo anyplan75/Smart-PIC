@@ -1,8 +1,9 @@
 """
 스토리보드에 적힌 사진별 설정으로 컷을 만듭니다.
 
-각 사진마다 2D, 2.5D, AI 생성과 움직임 강도(미세/보통)를 따로 고를 수 있습니다.
-AI 호출이 실패하거나 시간이 넘치면 그 컷만 2.5D로 바꾸고, 전체 작업은 멈추지 않습니다.
+사진마다 촬영 기법, 속도, 움직임 방식, 핸드헬드를 적용합니다.
+예전 2.5D나 AI 실패는 이동이 너무 작아 멈추지 않도록, 새 2D 움직임으로 바꿉니다.
+AI 호출이 실패해도 전체 작업은 멈추지 않습니다.
 """
 
 from __future__ import annotations
@@ -15,8 +16,14 @@ from modules.ai_bridge import (
     AiBridgeError,
     generate_ai_clip,
 )
-from modules.camera_moves import apply_card_durations, normalize_camera, pick_auto_camera
-from modules.depth_25d import DepthEstimator, choose_depth_model, lama_status, render_25d_clip
+from modules.camera_moves import (
+    ENGINE_ID,
+    apply_card_durations,
+    normalize_camera,
+    normalize_motion_style,
+    normalize_speed,
+    pick_auto_camera,
+)
 from modules.motion_2d import FPS, render_clip
 from modules.presets import get_preset, output_size, project_aspect
 from server.project_store import load_project_json, save_project_json
@@ -78,8 +85,6 @@ def render_storyboard_clips(
     xfade = float(preset.get("xfade_sec") or 0.6)
     cards = _card_map(data)
     story = data.get("storyboard") or {}
-    inpaint_mode = str(story.get("inpaint") or "opencv")
-    virtual_focus = bool(story.get("virtual_focus"))
 
     previous = {
         item.get("file"): item
@@ -88,19 +93,9 @@ def render_storyboard_clips(
     clips_dir = project_dir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
 
-    need_depth = False
-    for cut in cuts:
-        card = cards.get(str(cut.get("photo"))) or {}
-        mode = str(force_mode or card.get("mode") or "2d")
-        if mode in {"25d", "ai"}:
-            need_depth = True
-            break
-
-    estimator: DepthEstimator | None = None
-    size = "small"
-    size_note = ""
-    if need_depth:
-        size, size_note = choose_depth_model(str(story.get("depth_model") or "small"))
+    # 예전 2.5D는 이동이 너무 작아 컷이 멈춘 것처럼 보였습니다.
+    # 맥 촬영 컷은 방식 이름과 상관없이 새 2D 움직임으로 만듭니다.
+    # 2.5D 엔진 파일은 예전 명령줄 작업을 위해 그대로 둡니다.
 
     rendered: list[dict[str, Any]] = []
     reused_count = 0
@@ -108,8 +103,7 @@ def render_storyboard_clips(
     total = len(cuts)
     existing = list((data.get("video") or {}).get("motion_clips") or [])
 
-    try:
-        for index, cut in enumerate(cuts):
+    for index, cut in enumerate(cuts):
             if cancelled and cancelled():
                 raise JobCancelled()
             if only_index is not None and index != only_index:
@@ -129,6 +123,8 @@ def render_storyboard_clips(
             requested = str(card.get("mode") or "2d")
             mode = str(force_mode or requested)
             intensity = str(card.get("intensity") or "보통")
+            speed = normalize_speed(card.get("speed") or intensity)
+            motion_style = normalize_motion_style(card.get("motion_style"))
             handheld = bool(card.get("handheld"))
             camera = normalize_camera(
                 card.get("camera")
@@ -155,9 +151,11 @@ def render_storyboard_clips(
                 and prev
                 and prev.get("photo") == photo_name
                 and str(prev.get("intensity") or "보통") == intensity
+                and str(prev.get("speed") or prev.get("intensity") or "보통") == speed
+                and str(prev.get("motion_style") or "연속 흐름") == motion_style
                 and str(prev.get("camera") or camera) == camera
                 and bool(prev.get("handheld")) == handheld
-                and str(prev.get("requested_mode") or prev.get("mode") or "") == requested
+                and str(prev.get("engine") or "") == ENGINE_ID
                 and int(prev.get("width") or width) == width
                 and int(prev.get("height") or height) == height
             ):
@@ -177,7 +175,7 @@ def render_storyboard_clips(
             )
             fallback_reason = ""
             if progress:
-                label = {"25d": "2.5D 입체", "ai": "AI 생성"}.get(mode, "2D 기본")
+                label = "AI 생성" if mode == "ai" else "2D 움직임"
                 progress("motion", index, total, f"{index + 1}번째 컷을 {label}으로 만듭니다")
 
             if mode == "ai":
@@ -191,33 +189,17 @@ def render_storyboard_clips(
                     _append_ai_log(project_dir, f"컷 {index + 1} AI 생성 성공")
                 except (AiBridgeError, Exception) as exc:
                     fallback_reason = str(exc) or "AI 생성에 실패했습니다."
-                    notes.append(f"{index + 1}번째 컷: {fallback_reason} 2.5D로 바꿨습니다.")
-                    _append_ai_log(project_dir, f"컷 {index + 1} AI 실패 → 2.5D 대체: {fallback_reason}")
-                    mode = "25d"
+                    notes.append(f"{index + 1}번째 컷: {fallback_reason} 새 2D 움직임으로 바꿨습니다.")
+                    _append_ai_log(project_dir, f"컷 {index + 1} AI 실패 → 2D 대체: {fallback_reason}")
+                    mode = "2d"
                     if progress:
-                        progress("motion", index, total, f"{index + 1}번째 컷을 2.5D로 바꿉니다")
+                        progress("motion", index, total, f"{index + 1}번째 컷을 2D 움직임으로 바꿉니다")
 
             if mode == "25d":
-                if estimator is None:
-                    estimator = DepthEstimator(size)
-                info = render_25d_clip(
-                    photo_path,
-                    clip_path,
-                    duration,
-                    focus_x,
-                    focus_y,
-                    width,
-                    height,
-                    estimator,
-                    inpaint_mode,
-                    virtual_focus,
-                    intensity,
-                    camera=camera,
-                    handheld=handheld,
-                    grain=int(preset.get("grain") or 8),
-                    vignette=float(preset.get("vignette") or 0.35),
-                )
-            elif mode != "ai":
+                notes.append(f"{index + 1}번째 컷: 예전 2.5D 대신 새 2D 움직임으로 만들었습니다.")
+                mode = "2d"
+
+            if mode != "ai":
                 info = render_clip(
                     photo_path,
                     clip_path,
@@ -230,6 +212,8 @@ def render_storyboard_clips(
                     fit_mode,
                     intensity,
                     handheld,
+                    speed=speed,
+                    motion_style=motion_style,
                 )
             info["index"] = index
             info["photo"] = photo_name
@@ -244,17 +228,15 @@ def render_storyboard_clips(
             info["fallback_reason"] = fallback_reason
             info["prompt"] = DEFAULT_PROMPT if requested == "ai" else ""
             info["reused"] = False
-            if mode == "25d":
-                info["motion"] = "parallax_25d"
             info["camera"] = camera
             info["handheld"] = handheld
+            info["speed"] = speed
+            info["motion_style"] = motion_style
+            info["engine"] = ENGINE_ID
             rendered.append(info)
             processed_count += 1
             if progress:
                 progress("motion", index + 1, total, f"{index + 1}번째 컷을 저장했습니다")
-    finally:
-        if estimator is not None:
-            estimator.close()
 
     if only_index is not None:
         merged = {}
@@ -278,23 +260,11 @@ def render_storyboard_clips(
     video["xfade_sec"] = xfade
     video["transition"] = preset.get("transition")
     video["motion_clips"] = rendered
-    if need_depth:
-        lama_ok, lama_note = lama_status()
-        video["depth"] = {
-            "model_size": size,
-            "model_note": size_note,
-            "lama_available": lama_ok,
-            "lama_note": lama_note,
-            "reused": reused_count,
-            "processed": processed_count,
-        }
     if processed_count:
         video["pass1"] = {"done": False, "clips": {}}
         video["pass2"] = {"done": False}
     data["video"] = video
     data["status"] = "motion"
-    if size_note:
-        notes.append(size_note)
     data["notes"] = notes
     save_project_json(project_dir, data)
     return data

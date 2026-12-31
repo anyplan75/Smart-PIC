@@ -1,12 +1,14 @@
 """
 사진에 움직임을 넣는 모듈.
 
-focus_x, focus_y(초점)를 기준으로 시네마틱 촬영 기법 6종을 만듭니다.
-- 돌리 인/아웃, 트럭 좌/우, 팬, 틸트, 얕은 아크, 크레인 업/다운
-- 원하면 아주 작은 손떨림(핸드헬드)을 더합니다.
+화면 비율에 맞춘 뒤 최소 1.15배로 확대해서, 팬·틸트·트럭이
+여백 부족으로 멈추지 않게 합니다.
+이동 속도는 초당 화면 비율로 맞추고, 기본은 초당 2.5~3.5%입니다.
+기본 곡선은 가운데가 일정한 속도이고, 양 끝 10%만 살짝 느려집니다.
+장면은 OpenCV warpAffine / warpPerspective 와 INTER_CUBIC 으로
+소수점 위치까지 그려, 정수 반올림 때문에 끊기지 않게 합니다.
+FFmpeg zoompan 은 쓰지 않습니다.
 
-움직임은 처음부터 끝까지 같은 속도(등속)가 아니라,
-시작과 끝이 부드러운 ease-in-out 입니다.
 결과 조각은 clips/ 에 24fps 영상으로 저장합니다.
 
 세로 사진이 가로 영상에 들어갈 때는
@@ -25,7 +27,17 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from modules.camera_moves import CAMERA_MOVES, motion_state, normalize_camera, pick_auto_camera
+from modules.camera_moves import (
+    CAMERA_MOVES,
+    ENGINE_ID,
+    frame_pose,
+    motion_progress,
+    normalize_camera,
+    normalize_motion_style,
+    normalize_speed,
+    pick_auto_camera,
+    plan_base_zoom,
+)
 from modules.presets import get_preset, output_size, project_aspect
 from server.project_store import load_project_json, save_project_json
 
@@ -51,7 +63,7 @@ def _cover_scale(src_w: int, src_h: int, dst_w: int, dst_h: int) -> float:
     return max(dst_w / float(src_w), dst_h / float(src_h))
 
 
-def _crop_window(
+def _view_center(
     src_w: int,
     src_h: int,
     dst_w: int,
@@ -60,22 +72,18 @@ def _crop_window(
     focus_y: float,
     zoom: float,
     pan_x: float,
-    pan_y: float = 0.0,
-) -> tuple[int, int, int, int]:
-    """
-    초점을 중심으로 잘라 낼 사각형(x, y, w, h)을 원본 좌표로 계산합니다.
-    zoom 이 클수록 더 가까이 보입니다.
-    """
-    scale = _cover_scale(src_w, src_h, dst_w, dst_h) * zoom
-    view_w = dst_w / scale
-    view_h = dst_h / scale
-    cx = focus_x * src_w + pan_x * src_w
-    cy = focus_y * src_h + pan_y * src_h
-    x = cx - view_w / 2.0
-    y = cy - view_h / 2.0
-    x = max(0.0, min(src_w - view_w, x))
-    y = max(0.0, min(src_h - view_h, y))
-    return int(round(x)), int(round(y)), max(1, int(round(view_w))), max(1, int(round(view_h)))
+    pan_y: float,
+) -> tuple[float, float, float]:
+    """초점과 이동 비율로, 원본에서 바라볼 중심과 배율을 계산합니다."""
+    scale = _cover_scale(src_w, src_h, dst_w, dst_h) * max(1.0, float(zoom))
+    # pan 은 출력 화면 비율입니다. 원본 좌표로 바꿀 때 배율로 나눕니다.
+    cx = float(focus_x) * src_w + float(pan_x) * dst_w / scale
+    cy = float(focus_y) * src_h + float(pan_y) * dst_h / scale
+    half_w = (dst_w / scale) / 2.0
+    half_h = (dst_h / scale) / 2.0
+    cx = min(max(cx, half_w), src_w - half_w)
+    cy = min(max(cy, half_h), src_h - half_h)
+    return cx, cy, scale
 
 
 def _render_crop_frame(
@@ -87,15 +95,63 @@ def _render_crop_frame(
     zoom: float,
     pan_x: float,
     pan_y: float = 0.0,
+    angle: float = 0.0,
+    tilt: float = 0.0,
 ) -> np.ndarray:
+    """원본을 회전·확대·이동해 출력 화면을 만듭니다. 소수점 위치까지 보간합니다."""
     src_h, src_w = image.shape[:2]
-    x, y, w, h = _crop_window(src_w, src_h, dst_w, dst_h, focus_x, focus_y, zoom, pan_x, pan_y)
-    x2 = min(src_w, x + w)
-    y2 = min(src_h, y + h)
-    crop = image[y:y2, x:x2]
-    if crop.size == 0:
-        crop = image
-    return cv2.resize(crop, (dst_w, dst_h), interpolation=cv2.INTER_LINEAR)
+    cx, cy, scale = _view_center(src_w, src_h, dst_w, dst_h, focus_x, focus_y, zoom, pan_x, pan_y)
+    if abs(float(tilt)) > 0.0005:
+        return _render_perspective_frame(image, dst_w, dst_h, cx, cy, scale, float(tilt))
+    matrix = cv2.getRotationMatrix2D((cx, cy), float(angle), float(scale))
+    matrix[0, 2] += (dst_w / 2.0) - cx
+    matrix[1, 2] += (dst_h / 2.0) - cy
+    return cv2.warpAffine(
+        image,
+        matrix,
+        (dst_w, dst_h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REFLECT,
+    )
+
+
+def _render_perspective_frame(
+    image: np.ndarray,
+    dst_w: int,
+    dst_h: int,
+    cx: float,
+    cy: float,
+    scale: float,
+    tilt: float,
+) -> np.ndarray:
+    """화면을 살짝 기울여 원근감을 줍니다."""
+    half_w = (dst_w / scale) / 2.0
+    half_h = (dst_h / scale) / 2.0
+    src = np.float32(
+        [
+            [cx - half_w, cy - half_h],
+            [cx + half_w, cy - half_h],
+            [cx + half_w, cy + half_h],
+            [cx - half_w, cy + half_h],
+        ]
+    )
+    shift = float(tilt) * dst_w
+    dst = np.float32(
+        [
+            [0.0 + shift, 0.0],
+            [dst_w - 1.0 - shift * 0.35, 0.0 + abs(shift) * 0.15],
+            [dst_w - 1.0, dst_h - 1.0],
+            [0.0, dst_h - 1.0 - abs(shift) * 0.15],
+        ]
+    )
+    matrix = cv2.getPerspectiveTransform(src, dst)
+    return cv2.warpPerspective(
+        image,
+        matrix,
+        (dst_w, dst_h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REFLECT,
+    )
 
 
 def _render_blur_pillar_frame(
@@ -107,32 +163,41 @@ def _render_blur_pillar_frame(
     zoom: float,
     pan_x: float,
     pan_y: float = 0.0,
+    angle: float = 0.0,
 ) -> np.ndarray:
-    """흐린 배경 위에 세로 사진을 올립니다."""
+    """흐린 배경 위에 세로 사진을 올립니다. 앞 사진도 소수점 위치까지 움직입니다."""
     src_h, src_w = image.shape[:2]
     # 배경: 화면을 가득 채운 뒤 흐리게
     bg = _render_crop_frame(image, dst_w, dst_h, focus_x, focus_y, zoom=1.05, pan_x=0.0, pan_y=0.0)
     bg = cv2.GaussianBlur(bg, (0, 0), sigmaX=18)
 
-    # 앞쪽 사진: 높이에 맞추고, 움직임은 살짝만
-    fit_scale = (dst_h / float(src_h)) * (0.98 + 0.06 * (zoom - 1.0))
-    fg_w = max(1, int(round(src_w * fit_scale)))
-    fg_h = max(1, int(round(src_h * fit_scale)))
-    fg = cv2.resize(image, (fg_w, fg_h), interpolation=cv2.INTER_LINEAR)
-    # 좌우·위아래로 아주 조금만 이동
-    shift_x = int(round(pan_x * dst_w * 0.25))
-    shift_y = int(round(pan_y * dst_h * 0.25))
-    x = (dst_w - fg_w) // 2 + shift_x
-    y = (dst_h - fg_h) // 2 + shift_y
-    canvas = bg.copy()
-    x1 = max(0, x)
-    y1 = max(0, y)
-    x2 = min(dst_w, x + fg_w)
-    y2 = min(dst_h, y + fg_h)
-    fx1 = x1 - x
-    fy1 = y1 - y
-    canvas[y1:y2, x1:x2] = fg[fy1 : fy1 + (y2 - y1), fx1 : fx1 + (x2 - x1)]
-    return canvas
+    # 앞쪽 사진은 정수로 반올림하지 않고, 확대·이동·회전을 소수점까지 그립니다.
+    # 처음 확대 1.15를 기준으로, 돌리처럼 확대가 바뀌면 앞 사진도 같은 비율로 커지거나 작아집니다.
+    fit_scale = (dst_h / float(src_h)) * 0.90 * (max(1.0, float(zoom)) / 1.15)
+    cx = (src_w - 1) / 2.0
+    cy = (src_h - 1) / 2.0
+    matrix = cv2.getRotationMatrix2D((cx, cy), float(angle), float(fit_scale))
+    matrix[0, 2] += (dst_w / 2.0) - cx + float(pan_x) * dst_w
+    matrix[1, 2] += (dst_h / 2.0) - cy + float(pan_y) * dst_h
+    foreground = cv2.warpAffine(
+        image,
+        matrix,
+        (dst_w, dst_h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0),
+    )
+    mask = cv2.warpAffine(
+        np.full((src_h, src_w), 255, dtype=np.uint8),
+        matrix,
+        (dst_w, dst_h),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    )
+    weight = (mask.astype(np.float32) / 255.0)[:, :, None]
+    mixed = foreground.astype(np.float32) * weight + bg.astype(np.float32) * (1.0 - weight)
+    return np.clip(mixed, 0, 255).astype(np.uint8)
 
 
 def intensity_scale(intensity: str | None) -> float:
@@ -214,6 +279,8 @@ def render_clip(
     fit_mode: str,
     intensity: str = "보통",
     handheld: bool = False,
+    speed: str | None = None,
+    motion_style: str | None = None,
 ) -> dict[str, Any]:
     """사진 한 장을 움직이는 영상 조각으로 만듭니다."""
     image = _load_bgr(photo_path)
@@ -221,21 +288,64 @@ def render_clip(
     portrait = src_h > src_w
     use_pillar = fit_mode == "blur_pillar" and portrait
     camera = normalize_camera(motion)
+    speed_name = normalize_speed(speed or intensity)
+    style_name = normalize_motion_style(motion_style)
+    use_handheld = bool(handheld) or camera == "handheld"
     frame_count = max(2, int(round(duration * FPS)))
+    base_zoom = plan_base_zoom(
+        camera,
+        speed_name,
+        duration,
+        use_handheld,
+        src_w,
+        src_h,
+        width,
+        height,
+        focus_x,
+        focus_y,
+        style_name,
+    )
     frames: list[np.ndarray] = []
     for i in range(frame_count):
         t = i / float(frame_count - 1)
-        eased = float(ease_in_out(t))
-        state = motion_state(camera, eased, intensity, focus_x, focus_y, handheld, i)
-        zoom = state["zoom"]
-        pan_x = state["pan_x"]
-        pan_y = state["pan_y"]
+        progress = motion_progress(t, style_name, camera, duration)
+        time_sec = i / float(FPS)
+        pose = frame_pose(
+            camera,
+            progress,
+            speed_name,
+            duration,
+            focus_x,
+            focus_y,
+            use_handheld,
+            time_sec,
+            base_zoom,
+        )
         if use_pillar:
-            frame = _render_blur_pillar_frame(image, width, height, focus_x, focus_y, zoom, pan_x, pan_y)
+            frame = _render_blur_pillar_frame(
+                image,
+                width,
+                height,
+                focus_x,
+                focus_y,
+                pose["zoom"],
+                pose["pan_x"],
+                pose["pan_y"],
+                pose["angle"],
+            )
         else:
-            frame = _render_crop_frame(image, width, height, focus_x, focus_y, zoom, pan_x, pan_y)
-        if camera.startswith("dolly"):
-            frame = _radial_dolly(frame, state["fg_zoom"], state["bg_zoom"])
+            frame = _render_crop_frame(
+                image,
+                width,
+                height,
+                focus_x,
+                focus_y,
+                pose["zoom"],
+                pose["pan_x"],
+                pose["pan_y"],
+                pose["angle"],
+                pose["tilt"],
+            )
         frames.append(frame)
     _encode_frames(frames, out_path, width, height)
     return {
@@ -246,7 +356,11 @@ def render_clip(
         "fit_mode": "blur_pillar" if use_pillar else "crop",
         "portrait": portrait,
         "intensity": intensity or "보통",
-        "handheld": bool(handheld),
+        "speed": speed_name,
+        "motion_style": style_name,
+        "handheld": use_handheld,
+        "engine": ENGINE_ID,
+        "base_zoom": round(base_zoom, 4),
     }
 
 
@@ -316,6 +430,7 @@ def render_project_clips(
             and prev.get("photo") == photo_name
             and prev.get("motion") != "parallax_25d"
             and str(prev.get("motion") or "") == motion
+            and str(prev.get("engine") or "") == ENGINE_ID
         ):
             info = dict(prev)
             info["reused"] = True

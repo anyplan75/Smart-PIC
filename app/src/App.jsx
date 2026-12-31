@@ -3,7 +3,7 @@ import { apiFetch, apiUrl } from "./api.js";
 
 const PRESETS = ["따뜻한 필름", "웅장한 회고", "차분한 다큐"];
 const ASPECTS = ["21:9", "16:9", "9:16"];
-const MODE_LABELS = { "2d": "2D", "25d": "2.5D", ai: "AI" };
+const MODE_LABELS = { "2d": "2D", "25d": "2D", ai: "2D" };
 const CAMERAS = [
   { id: "dolly_in", label: "돌리 인" },
   { id: "dolly_out", label: "돌리 아웃" },
@@ -11,10 +11,20 @@ const CAMERAS = [
   { id: "truck_right", label: "트럭 오른쪽" },
   { id: "pan", label: "팬" },
   { id: "tilt", label: "틸트" },
-  { id: "arc", label: "얕은 아크" },
-  { id: "crane_up", label: "크레인 업" },
-  { id: "crane_down", label: "크레인 다운" },
+  { id: "glide", label: "대각선 글라이드" },
+  { id: "rotate_zoom", label: "미세 회전 줌" },
+  { id: "perspective", label: "3D 원근 기울기" },
+  { id: "impact_zoom", label: "임팩트 줌" },
+  { id: "handheld", label: "핸드헬드" },
 ];
+const PACKAGES = [
+  { id: "시네마틱 글라이드", note: "보통 속도로 글라이드, 팬, 돌리를 사진마다 나눠 넣습니다." },
+  { id: "다큐멘터리 브레스", note: "느린 속도로 돌리와 팬을 잔잔하게 이어 갑니다." },
+  { id: "갤러리 클래식", note: "느린 속도로 돌리와 팬만 써서 전시처럼 보여 줍니다." },
+  { id: "다이내믹 스토리", note: "빠른 속도로 임팩트 줌과 트럭을 넣고, 일부 컷에 핸드헬드를 켭니다." },
+];
+const SPEEDS = ["느림", "보통", "빠름"];
+const MOTION_STYLES = ["연속 흐름", "부드러운 멈춤"];
 const IMAGE_ACCEPT = ".jpg,.jpeg,.png,.webp,.tif,.tiff,.bmp,image/jpeg,image/png,image/webp,image/tiff,image/bmp";
 const STORE_KEY = "smartpic.mac.cuts";
 
@@ -84,7 +94,7 @@ function recommendationText(card) {
   const camera = card.recommended_camera || card.camera || "dolly_in";
   const mode = card.recommended_mode || card.mode || "2d";
   if (!card.recommended_camera && !card.recommended_mode) return "";
-  return `추천: ${cameraLabel(camera)} · ${modeLabel(mode)}`;
+  return `추천: ${cameraLabel(camera)} · 2D 움직임`;
 }
 
 function localCard(file, index) {
@@ -94,6 +104,8 @@ function localCard(file, index) {
     mode: "2d",
     camera: index % 2 === 0 ? "pan" : "tilt",
     intensity: "보통",
+    speed: "보통",
+    motion_style: "연속 흐름",
     duration: 3,
     handheld: false,
     local: true,
@@ -105,6 +117,7 @@ export default function App() {
   const [name, setName] = useState("");
   const [folderName, setFolderName] = useState("");
   const [preset, setPreset] = useState("따뜻한 필름");
+  const [pack, setPack] = useState("시네마틱 글라이드");
   const [aspect, setAspect] = useState("16:9");
   const [photos, setPhotos] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -162,6 +175,7 @@ export default function App() {
     setProjectId(id);
     setProject(data);
     setPreset(data?.storyboard?.preset || "따뜻한 필름");
+    setPack(data?.storyboard?.package || "시네마틱 글라이드");
     setAspect(data?.storyboard?.aspect || "16:9");
     setBudgetKrw(Number(data?.storyboard?.budget_krw ?? 3000));
     setName(data?.name || "");
@@ -341,6 +355,7 @@ export default function App() {
         lock_durations: true,
         budget_krw: budgetKrw,
         intro_title: project?.storyboard?.intro_title,
+        package: pack,
       }),
     });
     if (!response.ok) throw new Error(await readError(response));
@@ -361,6 +376,33 @@ export default function App() {
       return;
     }
     setLocalCards(next);
+  }
+
+  async function changePackage(nextPack) {
+    setPack(nextPack);
+    if (!projectId || !serverCards.length) return;
+    try {
+      const response = await apiFetch(`/projects/${projectId}/storyboard`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          preset,
+          aspect,
+          cards,
+          cinematic_auto: false,
+          lock_durations: true,
+          budget_krw: budgetKrw,
+          intro_title: project?.storyboard?.intro_title,
+          package: nextPack,
+          apply_package: true,
+        }),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      const data = await response.json();
+      setProject(data.project);
+    } catch (err) {
+      setError(String(err.message || err));
+    }
   }
 
   async function changePreset(nextPreset) {
@@ -674,37 +716,16 @@ export default function App() {
         {cardImage(card) ? <img src={cardImage(card)} alt="" /> : <div className="thumb" />}
         <div>
           <strong>{index + 1}. {card.photo}</strong>
-          <p className="note">{detail ? "이 사진의 방식, 순서, 길이를 고릅니다." : "이 사진 한 장의 촬영 컷입니다. 다른 사진과 이어 붙이지 않습니다."}</p>
+          <p className="note">{detail ? "이 사진의 기법, 속도, 움직임 방식, 길이를 고릅니다." : "간편 패키지가 사진마다 기법과 속도를 나눠 넣습니다. 이 사진의 기법만 바꿀 수 있습니다."}</p>
           {recommendationText(card) && <p className="note">{recommendationText(card)}. 아래에서 바꿀 수 있습니다.</p>}
-          {detail && (
-            <>
-              <label>움직임</label>
-              <div className="chips compact">
-                {[
-                  { id: "2d", label: "2D" },
-                  { id: "25d", label: "2.5D" },
-                  { id: "ai", label: "AI" },
-                ].map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={(card.mode || "2d") === item.id ? "on" : "ghost"}
-                    onClick={() => updateCard(index, { mode: item.id })}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-          <label>{detail ? "촬영 기법" : "효과"}</label>
+          <label>{detail ? "촬영 기법" : "이 사진의 기법"}</label>
           <div className="chips compact">
             {CAMERAS.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 className={(card.camera || "dolly_in") === item.id ? "on" : "ghost"}
-                onClick={() => updateCard(index, { camera: item.id })}
+                onClick={() => updateCard(index, { camera: item.id, mode: "2d" })}
               >
                 {item.label}
               </button>
@@ -714,14 +735,14 @@ export default function App() {
             <>
               <div className="card-grid">
                 <div>
-                  <label>강도</label>
+                  <label>속도</label>
                   <div className="chips compact">
-                    {["미세", "보통"].map((item) => (
+                    {SPEEDS.map((item) => (
                       <button
                         key={item}
                         type="button"
-                        className={(card.intensity || "보통") === item ? "on" : "ghost"}
-                        onClick={() => updateCard(index, { intensity: item })}
+                        className={(card.speed || "보통") === item ? "on" : "ghost"}
+                        onClick={() => updateCard(index, { speed: item })}
                       >
                         {item}
                       </button>
@@ -740,13 +761,27 @@ export default function App() {
                   />
                 </div>
               </div>
+              <label>움직임 방식</label>
+              <div className="chips compact">
+                {MOTION_STYLES.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    className={(card.motion_style || "연속 흐름") === item ? "on" : "ghost"}
+                    onClick={() => updateCard(index, { motion_style: item })}
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+              <p className="note">연속 흐름은 처음부터 끝까지 움직입니다. 부드러운 멈춤은 양 끝만 더 천천히 움직입니다.</p>
               <label className="check">
                 <input
                   type="checkbox"
                   checked={Boolean(card.handheld)}
                   onChange={(e) => updateCard(index, { handheld: e.target.checked })}
                 />
-                미세 핸드헬드
+                핸드헬드 켜기
               </label>
               <div className="row tight">
                 <button type="button" className="ghost" onClick={() => moveCard(index, -1)} disabled={index === 0}>앞으로</button>
@@ -817,6 +852,21 @@ export default function App() {
               <p className={note.includes("한도 초과") ? "error" : "note"} key={note}>{note}</p>
             ))}
 
+            {mode !== "detail" && (
+              <div>
+                <label>간편 패키지</label>
+                <p className="note">하나를 고르면 모든 사진에 같은 속도와 기법 조합이 들어갑니다. 컷은 2D로 움직입니다.</p>
+                <div className="chips">
+                  {PACKAGES.map((item) => (
+                    <button key={item.id} type="button" className={pack === item.id ? "on" : "ghost"} onClick={() => changePackage(item.id)}>
+                      {item.id}
+                    </button>
+                  ))}
+                </div>
+                <p className="note">{PACKAGES.find((item) => item.id === pack)?.note}</p>
+              </div>
+            )}
+
             {mode === "detail" && (
               <div className="save-folder">
                 <label>사진 폴더</label>
@@ -867,7 +917,7 @@ export default function App() {
                   >
                     {cardImage(card) ? <img src={cardImage(card)} alt="" /> : <div className="thumb" />}
                     <span>{index + 1}</span>
-                    {recommendationText(card) && <small>{cameraLabel(card.recommended_camera || card.camera)} · {modeLabel(card.recommended_mode || card.mode)}</small>}
+                    <small>{cameraLabel(card.camera)}{card.speed ? ` · ${card.speed}` : ""}</small>
                   </button>
                 ))}
               </div>

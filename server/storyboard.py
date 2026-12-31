@@ -9,7 +9,16 @@ from typing import Any
 
 from modules.ai_bridge import DEFAULT_BUDGET_KRW, ai_status, estimate_storyboard_cost
 from modules.audio_analyzer import analyze_project
-from modules.camera_moves import apply_card_durations, camera_family, normalize_camera, pick_auto_camera
+from modules.camera_moves import (
+    apply_card_durations,
+    apply_package_to_cards,
+    camera_family,
+    normalize_camera,
+    normalize_motion_style,
+    normalize_package,
+    normalize_speed,
+    pick_auto_camera,
+)
 from modules.presets import list_preset_names, normalize_aspect
 from server.project_store import load_project_json, save_project_json
 
@@ -37,12 +46,14 @@ def default_cards(photos: list[dict[str, Any]], auto_camera: bool = True) -> lis
                 "photo": name,
                 "mode": "2d",
                 "intensity": "보통",
+                "speed": "보통",
+                "motion_style": "연속 흐름",
                 "camera": camera,
                 "handheld": False,
                 "duration": 3.0,
             }
         )
-    return cards
+    return apply_package_to_cards(cards, "시네마틱 글라이드")
 
 
 def restore_storyboard_order(project_dir: Path) -> dict[str, Any]:
@@ -88,11 +99,11 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
         mode = str(card.get("mode") or "2d")
         if mode not in {"2d", "25d", "ai"}:
             mode = "2d"
-        intensity = str(card.get("intensity") or "보통")
-        if intensity not in {"미세", "보통"}:
-            intensity = "보통"
+        speed = normalize_speed(card.get("speed") or card.get("intensity"))
+        intensity = "미세" if speed == "느림" else "보통"
+        motion_style = normalize_motion_style(card.get("motion_style"))
         camera = normalize_camera(card.get("camera") or card.get("motion"))
-        handheld = bool(card.get("handheld"))
+        handheld = bool(card.get("handheld")) or camera == "handheld"
         try:
             duration = float(card.get("duration") if card.get("duration") not in (None, "") else 3.0)
         except (TypeError, ValueError):
@@ -100,8 +111,10 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
         duration = max(0.8, min(12.0, duration))
         saved_card = {
             "photo": name,
-            "mode": mode,
+            "mode": "2d",
             "intensity": intensity,
+            "speed": speed,
+            "motion_style": motion_style,
             "camera": camera,
             "camera_family": camera_family(camera),
             "handheld": handheld,
@@ -112,7 +125,8 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
         if recommended_camera:
             saved_card["recommended_camera"] = normalize_camera(recommended_camera)
         if recommended_mode in {"2d", "25d", "ai"}:
-            saved_card["recommended_mode"] = recommended_mode
+            # 추천 방식은 기록만 하고, 실제 컷은 새 2D 움직임으로 만듭니다.
+            saved_card["recommended_mode"] = "2d"
         cards.append(saved_card)
         ordered_photos.append(by_name[name])
         seen.add(name)
@@ -124,6 +138,8 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
                     "photo": name,
                     "mode": "2d",
                     "intensity": "보통",
+                    "speed": "보통",
+                    "motion_style": "연속 흐름",
                     "camera": "dolly_in",
                     "camera_family": "dolly",
                     "handheld": False,
@@ -137,6 +153,9 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
         preset = "따뜻한 필름"
     aspect = normalize_aspect(payload.get("aspect") or (data.get("storyboard") or {}).get("aspect"))
     intro_title = str(payload.get("intro_title") if payload.get("intro_title") is not None else (data.get("storyboard") or {}).get("intro_title") or data.get("name") or "")
+    package = normalize_package(payload.get("package") or (data.get("storyboard") or {}).get("package"))
+    if payload.get("apply_package"):
+        cards = apply_package_to_cards(cards, package)
     fit = str(payload.get("fit") or (data.get("storyboard") or {}).get("fit") or "crop")
     if fit not in {"crop", "blur_pillar"}:
         fit = "crop"
@@ -153,6 +172,7 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
         "preset": preset,
         "aspect": aspect,
         "fit": fit,
+        "package": package,
         "intro_title": intro_title,
         "inpaint": str(payload.get("inpaint") or "opencv"),
         "virtual_focus": bool(payload.get("virtual_focus")),

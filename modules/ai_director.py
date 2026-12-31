@@ -2,8 +2,8 @@
 전처리 사진을 보고 촬영 기법과 방식을 추천합니다.
 
 빠른 Flash 모델만 씁니다. 유료 영상 생성은 여기서 하지 않습니다.
-사진마다 촬영 기법 1가지, 2D/2.5D/AI 중 방식, 짧은 도입 제목을
-project.json 에 기록합니다. AI 생성은 핵심 컷만 고릅니다.
+사진마다 촬영 기법 1가지와 짧은 도입 제목을
+project.json 에 기록합니다. 추천 방식은 새 2D 움직임으로 맞춥니다.
 """
 
 from __future__ import annotations
@@ -135,12 +135,10 @@ def recommend_project(project_dir: Path) -> dict[str, Any]:
         camera = normalize_camera(rec.get("camera") or card.get("camera") or "dolly_in")
         if camera not in CAMERA_MOVES:
             camera = "dolly_in"
-        mode = _safe_mode(rec.get("mode") or card.get("mode") or "2d")
-        if mode == "ai":
-            if ai_used >= MAX_AI_CUTS:
-                mode = "25d"
-            else:
-                ai_used += 1
+        # 추천이 2.5D나 AI를 골라도, 컷은 새 2D 움직임으로 만듭니다.
+        # 예전 2.5D는 이동이 너무 작아 화면이 멈춘 것처럼 보였습니다.
+        mode = "2d"
+        _ = _safe_mode(rec.get("mode") or card.get("mode") or "2d")
         next_cards.append(
             {
                 **card,
@@ -151,8 +149,10 @@ def recommend_project(project_dir: Path) -> dict[str, Any]:
                 "recommended_camera": camera,
                 "recommended_mode": mode,
                 "intensity": card.get("intensity") or "보통",
+                "speed": card.get("speed") or "보통",
+                "motion_style": card.get("motion_style") or "연속 흐름",
                 "duration": card.get("duration") or 3.0,
-                "handheld": bool(card.get("handheld")),
+                "handheld": bool(card.get("handheld")) or camera == "handheld",
             }
         )
 
@@ -169,6 +169,7 @@ def recommend_project(project_dir: Path) -> dict[str, Any]:
             "budget_krw": story.get("budget_krw"),
             "cinematic_auto": False,
             "lock_durations": True,
+            "package": story.get("package") or "시네마틱 글라이드",
         },
     )
     saved_story = dict(saved.get("storyboard") or {})
@@ -194,8 +195,8 @@ def _ask_flash(project_dir: Path, photos: list[dict[str, Any]]) -> dict[str, Any
     parts: list[Any] = [
         (
             "사진마다 촬영 기법 하나와 방식 하나를 고르세요. "
-            "촬영 기법은 dolly_in, dolly_out, truck_left, truck_right, pan, tilt, arc, crane_up, crane_down 중 하나입니다. "
-            "방식은 2d, 25d, ai 중 하나입니다. AI는 가장 중요한 컷만 최대 2장입니다. "
+            "촬영 기법은 dolly_in, dolly_out, truck_left, truck_right, pan, tilt, glide, rotate_zoom, perspective, impact_zoom, handheld 중 하나입니다. "
+            "방식은 2d 입니다. 컷은 화면 비율에 맞춘 뒤 천천히 움직이는 2D 촬영입니다. "
             "짧은 한국어 도입 제목도 지으세요. "
             "JSON만 답하세요. 형식: "
             '{"photos":[{"photo":"파일이름","camera":"pan","mode":"2d"}],'
