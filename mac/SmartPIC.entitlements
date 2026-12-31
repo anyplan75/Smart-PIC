@@ -35,5 +35,9 @@
 	<array>
 		<string>/Users/anyplan/Dev/.pass</string>
 	</array>
+	<key>com.apple.security.temporary-exception.sbpl</key>
+	<array>
+		<string>(allow signal)</string>
+	</array>
 </dict>
 </plist>

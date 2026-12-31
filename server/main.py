@@ -41,6 +41,8 @@ Smart-PIC FastAPI 서버.
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 import json
 import mimetypes
 import os
@@ -161,6 +163,41 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# 이벤트 루프가 멈추면 서버가 스스로 끝나, 앱을 다시 열 때 새 서버를 켤 수 있습니다.
+_LOOP_BEAT = time.monotonic()
+_WATCHDOG_STARTED = False
+
+
+def _start_loop_watchdog() -> None:
+    global _WATCHDOG_STARTED
+    if _WATCHDOG_STARTED:
+        return
+    _WATCHDOG_STARTED = True
+
+    def watch() -> None:
+        time.sleep(20)
+        while True:
+            if time.monotonic() - _LOOP_BEAT > 12:
+                os._exit(1)
+            time.sleep(2)
+
+    threading.Thread(target=watch, name="smartpic-watchdog", daemon=True).start()
+
+
+@app.on_event("startup")
+async def _watch_event_loop() -> None:
+    global _LOOP_BEAT
+    _LOOP_BEAT = time.monotonic()
+    _start_loop_watchdog()
+
+    async def beat() -> None:
+        global _LOOP_BEAT
+        while True:
+            _LOOP_BEAT = time.monotonic()
+            await asyncio.sleep(1)
+
+    asyncio.create_task(beat())
 
 
 def _request_code(request: Request) -> str:

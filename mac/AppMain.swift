@@ -490,24 +490,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     /// 포트는 잡고 있지만 응답하지 않는 Smart-PIC 서버만 끕니다.
+    /// TestFlight 맥 앱은 보안 상자 안이라 lsof와 ps를 쓰지 않고, 프로세스 목록을 직접 읽습니다.
     private func stopUnresponsiveSmartPicServer() {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        process.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-t"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            process.waitUntilExit()
-        } catch {
-            return
-        }
-        let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        for line in text.split(whereSeparator: \.isNewline) {
-            guard let pid = Int32(line.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 else { continue }
-            let command = processCommand(pid: pid)
-            let looksLikeOurs = command.contains("server.main") || command.contains("uvicorn") || command.localizedCaseInsensitiveContains("python")
+        for pid in allProcessIDs() {
+            let command = processArguments(pid: pid)
+            let looksLikeOurs = command.contains("server.main") || command.contains("uvicorn")
             guard looksLikeOurs else { continue }
             kill(pid, SIGTERM)
             Thread.sleep(forTimeInterval: 0.4)
@@ -517,20 +504,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
-    private func processCommand(pid: Int32) -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-p", String(pid), "-o", "command="]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            process.waitUntilExit()
-        } catch {
-            return ""
+    private func allProcessIDs() -> [pid_t] {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
+        var size = 0
+        guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0, size > 0 else { return [] }
+        let count = size / MemoryLayout<kinfo_proc>.stride
+        var procs = [kinfo_proc](repeating: kinfo_proc(), count: max(count, 1))
+        let rc = procs.withUnsafeMutableBytes { raw -> Int32 in
+            sysctl(&mib, u_int(mib.count), raw.baseAddress, &size, nil, 0)
         }
-        return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        guard rc == 0 else { return [] }
+        let actual = size / MemoryLayout<kinfo_proc>.stride
+        return procs.prefix(actual).map(\.kp_proc.p_pid).filter { $0 > 1 }
+    }
+
+    private func processArguments(pid: pid_t) -> String {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 0 else { return "" }
+        var buffer = [UInt8](repeating: 0, count: size)
+        let rc = buffer.withUnsafeMutableBytes { raw -> Int32 in
+            sysctl(&mib, 3, raw.baseAddress, &size, nil, 0)
+        }
+        guard rc == 0 else { return "" }
+        return String(decoding: buffer.prefix(size), as: UTF8.self)
     }
 
     private func serverIsHealthy() -> Bool {
