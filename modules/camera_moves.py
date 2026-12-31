@@ -118,8 +118,8 @@ PACKAGE_MOVES = {
     "갤러리 클래식": ("dolly_in", "pan", "dolly_out", "tilt"),
     "다이내믹 스토리": ("impact_zoom", "truck_left", "glide", "tilt", "truck_right", "impact_zoom"),
 }
-MIN_ZOOM = 1.25
-ENGINE_ID = "2d-flow-125"
+MIN_ZOOM = 1.0
+ENGINE_ID = "2d-frame-keep"
 
 
 def normalize_speed(value: str | None) -> str:
@@ -412,39 +412,11 @@ def plan_base_zoom(
     motion_style: str = "연속 흐름",
 ) -> float:
     """
-    화면 비율에 맞춘 뒤 최소 1.25배로 시작합니다.
-    팬·틸트·트럭·회전이 가장자리에 닿으면 확대를 더 올려, 이동이 멈추지 않게 합니다.
+    화면을 채우는 최소 자르기에서 시작합니다.
+    여백이 부족해도 확대를 올리지 않습니다. 확대 한도는 구도 판단이 정합니다.
     """
-    name = normalize_camera(move)
-    if int(src_w) < 2 or int(src_h) < 2 or int(dst_w) < 2 or int(dst_h) < 2:
-        # 사진 크기를 모를 때는 예전처럼 여유 확대만 계산합니다.
-        travel = clip_travel(speed, duration)
-        shake = 0.012 if handheld or name == "handheld" else 0.0
-        return max(MIN_ZOOM, 1.0 / max(0.35, 1.0 - (travel + shake * 2.0 + 0.04)))
-
-    low = MIN_ZOOM
-    if _path_stays_inside(
-        name, speed, duration, handheld, focus_x, focus_y, low, src_w, src_h, dst_w, dst_h, motion_style
-    ):
-        return low
-    high = MIN_ZOOM
-    for _ in range(24):
-        high = min(4.0, high * 1.06)
-        if _path_stays_inside(
-            name, speed, duration, handheld, focus_x, focus_y, high, src_w, src_h, dst_w, dst_h, motion_style
-        ):
-            break
-    else:
-        return high
-    for _ in range(18):
-        mid = (low + high) / 2.0
-        if _path_stays_inside(
-            name, speed, duration, handheld, focus_x, focus_y, mid, src_w, src_h, dst_w, dst_h, motion_style
-        ):
-            high = mid
-        else:
-            low = mid
-    return max(MIN_ZOOM, high)
+    _ = (move, speed, duration, handheld, src_w, src_h, dst_w, dst_h, focus_x, focus_y, motion_style)
+    return 1.0
 
 
 def frame_pose(

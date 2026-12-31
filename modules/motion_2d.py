@@ -1,8 +1,9 @@
 """
 사진에 움직임을 넣는 모듈.
 
-화면 비율에 맞춘 뒤 최소 1.25배로 확대해서, 팬·틸트·트럭이
-여백 부족으로 멈추지 않게 합니다.
+화면 비율에 맞춘 최소 자르기에서 시작합니다.
+제미나이가 정한 남길 구도와 확대 한도 안에서만 움직입니다.
+여백이 부족해도 확대를 올리지 않습니다.
 이동 속도는 초당 화면 비율로 맞추고, 기본은 초당 4~5%입니다.
 3초 컷이면 돌리는 약 12~15% 확대되고, 팬은 화면의 약 12~15%를 움직입니다.
 기본 곡선은 가운데가 일정한 속도이고, 양 끝 10%만 살짝 느려집니다.
@@ -37,8 +38,8 @@ from modules.camera_moves import (
     normalize_motion_style,
     normalize_speed,
     pick_auto_camera,
-    plan_base_zoom,
 )
+from modules.framing import constrain_pose, fallback_framing, framing_of, judge_project_framing
 from modules.presets import get_preset, output_size, project_aspect
 from server.project_store import load_project_json, save_project_json
 
@@ -282,8 +283,9 @@ def render_clip(
     handheld: bool = False,
     speed: str | None = None,
     motion_style: str | None = None,
+    framing: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """사진 한 장을 움직이는 영상 조각으로 만듭니다."""
+    """사진 한 장을 움직이는 영상 조각으로 만듭니다. 구도 판단 안에서만 움직입니다."""
     image = _load_bgr(photo_path)
     src_h, src_w = image.shape[:2]
     portrait = src_h > src_w
@@ -293,19 +295,11 @@ def render_clip(
     style_name = normalize_motion_style(motion_style)
     use_handheld = bool(handheld) or camera == "handheld"
     frame_count = max(2, int(round(duration * FPS)))
-    base_zoom = plan_base_zoom(
-        camera,
-        speed_name,
-        duration,
-        use_handheld,
-        src_w,
-        src_h,
-        width,
-        height,
-        focus_x,
-        focus_y,
-        style_name,
-    )
+    framed = framing if isinstance(framing, dict) else fallback_framing("구도 판단 없음")
+    focus_x = float(framed.get("focus_x") if framed.get("ok") else 0.5)
+    focus_y = float(framed.get("focus_y") if framed.get("ok") else 0.5)
+    base_zoom = 1.0
+    max_zoom = 1.0
     frames: list[np.ndarray] = []
     for i in range(frame_count):
         t = i / float(frame_count - 1)
@@ -322,6 +316,10 @@ def render_clip(
             time_sec,
             base_zoom,
         )
+        pose = constrain_pose(pose, framed, src_w, src_h, width, height)
+        focus_x = float(pose["focus_x"])
+        focus_y = float(pose["focus_y"])
+        max_zoom = float(pose["max_zoom"])
         if use_pillar:
             frame = _render_blur_pillar_frame(
                 image,
@@ -362,6 +360,8 @@ def render_clip(
         "handheld": use_handheld,
         "engine": ENGINE_ID,
         "base_zoom": round(base_zoom, 4),
+        "max_zoom": round(max_zoom, 4),
+        "framing_ok": bool(framed.get("ok")),
     }
 
 
@@ -376,6 +376,7 @@ def render_project_clips(
     xfade 로 겹칠 시간을 감안해, 마지막이 아닌 컷은 조금 더 길게 만듭니다.
     """
     project_dir = Path(project_dir)
+    judge_project_framing(project_dir)
     data = load_project_json(project_dir)
     photos = {item.get("preprocessed_name"): item for item in (data.get("photos") or [])}
     cuts = list((data.get("audio") or {}).get("cuts") or [])
@@ -447,6 +448,7 @@ def render_project_clips(
             width,
             height,
             fit_mode,
+            framing=framing_of(photo_info),
         )
         info["index"] = index
         info["photo"] = photo_name

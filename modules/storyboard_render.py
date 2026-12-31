@@ -26,6 +26,7 @@ from modules.camera_moves import (
     pick_auto_camera,
 )
 from modules.depth_25d import DepthEstimator, choose_depth_model, render_25d_clip
+from modules.framing import framing_of, judge_project_framing
 from modules.motion_2d import FPS, render_clip
 from modules.presets import get_preset, output_size, project_aspect
 from server.project_store import load_project_json, save_project_json
@@ -68,6 +69,20 @@ def render_storyboard_clips(
 ) -> dict[str, Any]:
     """사진 카드 설정대로 clips/ 조각을 만듭니다."""
     project_dir = Path(project_dir)
+    try:
+        judge_project_framing(
+            project_dir,
+            progress=(
+                (lambda cur, total, msg: progress("motion", cur, total, msg))
+                if progress
+                else None
+            ),
+            cancelled=cancelled,
+        )
+    except RuntimeError as exc:
+        if str(exc) == "cancelled" or (cancelled and cancelled()):
+            raise JobCancelled() from exc
+        raise
     data = load_project_json(project_dir)
     data = apply_card_durations(data)
     save_project_json(project_dir, data)
@@ -238,6 +253,7 @@ def render_storyboard_clips(
                     handheld,
                     speed=speed,
                     motion_style=motion_style,
+                    framing=framing_of(photo_info),
                 )
             info["index"] = index
             info["photo"] = photo_name
