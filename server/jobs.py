@@ -83,6 +83,23 @@ def _progress(project_id: str, stage: str, current: int, total: int, message: st
     _update(project_id, stage=stage, percent=percent, message=message, current=current, total=total)
 
 
+def _grade_clips(project_id: str, project_dir: Path, preset_name: str | None) -> None:
+    """컷마다 색을 맞추고, 몇 번째 컷인지 화면에 알립니다."""
+    try:
+        pass1_grade_clips(
+            project_dir,
+            preset_name=preset_name,
+            progress=lambda current, total, message: _progress(project_id, "grade", current, total, message),
+            cancelled=lambda: _cancelled(project_id),
+        )
+    except RuntimeError as exc:
+        if str(exc) == "cancelled" or _cancelled(project_id):
+            raise JobCancelled() from exc
+        raise
+    if _cancelled(project_id):
+        raise JobCancelled()
+
+
 def _needs_review(project_dir: Path) -> bool:
     data = load_project_json(project_dir)
     cards = list((data.get("storyboard") or {}).get("cards") or [])
@@ -226,7 +243,7 @@ def _run_job(project_id: str, project_dir: Path) -> None:
         if _cancelled(project_id):
             raise JobCancelled()
         _progress(project_id, "grade", 0, 1, "컷마다 색을 맞춥니다")
-        pass1_grade_clips(project_dir, preset_name=story.get("preset"))
+        _grade_clips(project_id, project_dir, story.get("preset"))
         _progress(project_id, "grade", 1, 1, "색보정이 끝났습니다")
 
         if _needs_review(project_dir):
@@ -280,7 +297,7 @@ def _run_review_action(project_id: str, project_dir: Path, action: str, clip_ind
                 progress=lambda stage, cur, total, msg: _progress(project_id, stage, cur, total, msg),
                 cancelled=lambda: _cancelled(project_id),
             )
-            pass1_grade_clips(project_dir, preset_name=story.get("preset"))
+            _grade_clips(project_id, project_dir, story.get("preset"))
             data = load_project_json(project_dir)
             _update(
                 project_id,
@@ -493,7 +510,7 @@ def _run_cut_job(project_id: str, project_dir: Path, indexes: list[int] | None) 
         if _cancelled(project_id):
             raise JobCancelled()
         _progress(project_id, "grade", 0, 1, "컷마다 색을 맞춥니다")
-        pass1_grade_clips(project_dir, preset_name=story.get("preset"))
+        _grade_clips(project_id, project_dir, story.get("preset"))
         _progress(project_id, "grade", 1, 1, "색보정이 끝났습니다")
         files = _export_cut_files(project_dir, chosen)
         data = load_project_json(project_dir)
@@ -547,7 +564,7 @@ def _run_join_job(project_id: str, project_dir: Path) -> None:
         if _cancelled(project_id):
             raise JobCancelled()
         _progress(project_id, "grade", 0, 1, "컷마다 색을 맞춥니다")
-        pass1_grade_clips(project_dir, preset_name=story.get("preset"))
+        _grade_clips(project_id, project_dir, story.get("preset"))
         _progress(project_id, "grade", 1, 1, "색보정이 끝났습니다")
         _export_cut_files(project_dir, list(range(len(cards))))
         if _needs_review(project_dir):

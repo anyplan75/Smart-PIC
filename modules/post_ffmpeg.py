@@ -16,6 +16,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -82,7 +83,12 @@ def _checkpoint_ok(clip_info: dict[str, Any], graded_path: Path, source_path: Pa
     return True
 
 
-def pass1_grade_clips(project_dir: Path, preset_name: str | None = None) -> dict[str, Any]:
+def pass1_grade_clips(
+    project_dir: Path,
+    preset_name: str | None = None,
+    progress: Callable[[int, int, str], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
     """
     1차 후처리: 컷마다 따로 FFmpeg를 실행합니다.
     이미 처리된 컷은 건너뜁니다.
@@ -120,13 +126,23 @@ def pass1_grade_clips(project_dir: Path, preset_name: str | None = None) -> dict
 
     lut_escaped = str(lut_path).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
 
-    for item in motion_clips:
+    total = len(motion_clips)
+    if progress and total:
+        progress(0, total, f"{total}장 중 색을 맞출 컷을 준비하는 중입니다")
+
+    for step, item in enumerate(motion_clips, start=1):
+        if cancelled and cancelled():
+            raise RuntimeError("cancelled")
         name = item.get("file")
         source = clips_dir / str(name)
         graded = graded_dir / str(name)
         previous = checkpoints.get(str(name)) or {}
+        if progress:
+            progress(step - 1, total, f"{total}장 중 {step}번째 컷의 색을 맞추는 중입니다")
         if _checkpoint_ok(previous, graded, source):
             skipped += 1
+            if progress:
+                progress(step, total, f"{total}장 중 {step}번째 컷은 이미 색을 맞춰 두었습니다")
             continue
         if not source.is_file():
             continue
@@ -171,6 +187,8 @@ def pass1_grade_clips(project_dir: Path, preset_name: str | None = None) -> dict
             "preset": preset["name"],
         }
         processed += 1
+        if progress:
+            progress(step, total, f"{total}장 중 {step}번째 컷의 색을 맞췄습니다")
         # 컷 하나가 끝날 때마다 저장해, 중간에 멈춰도 이어서 할 수 있습니다.
         pass1["clips"] = checkpoints
         pass1["skipped"] = skipped
