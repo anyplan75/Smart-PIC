@@ -2,7 +2,7 @@
 촬영 컷을 사용자가 보는 폴더에 복사합니다.
 
 작업 파일은 projects/ 에 그대로 두고, 완성된 컷만 저장 폴더로 옮깁니다.
-기본 위치는 이 맥 사용자의 사진 폴더 안 Smart PIC 입니다.
+기본 위치는 이 맥 사용자의 동영상 폴더 안 Smart PIC 입니다.
 보안 상자 안의 가짜 집 경로는 쓰지 않습니다.
 고른 폴더 경로는 cache/cut-save.json 에만 적습니다. 이 파일은 git에 올리지 않습니다.
 맥 앱이 폴더 권한을 받으면 열린 폴더 번호를 서버에 넘겨, 서버가 그 권한으로 복사합니다.
@@ -21,7 +21,7 @@ from server.project_store import ROOT_DIR
 
 SETTINGS_PATH = ROOT_DIR / "cache" / "cut-save.json"
 FOLDER_NAME = "Smart PIC"
-PERMISSION_NOTE = "사진 폴더에 쓸 권한이 없습니다. 저장 폴더에서 폴더 고르기를 눌러 주세요."
+PERMISSION_NOTE = "동영상 폴더에 쓸 권한이 없습니다. 저장 폴더에서 폴더 고르기를 눌러 주세요."
 
 
 def real_home() -> Path:
@@ -46,16 +46,40 @@ def is_container_path(path: Path | str) -> bool:
 
 
 def pictures_smart_pic() -> Path:
-    """기본 저장 폴더. 보통 /Users/이름/Pictures/Smart PIC 입니다."""
+    """예전 기본값이던 사진 폴더의 Smart PIC 입니다. 기본 저장 위치로는 쓰지 않습니다."""
     return real_home() / "Pictures" / FOLDER_NAME
 
 
+def movies_smart_pic() -> Path:
+    """기본 저장 폴더. 보통 /Users/이름/Movies/Smart PIC 입니다."""
+    return real_home() / "Movies" / FOLDER_NAME
+
+
+def _is_old_pictures_default(path: Path) -> bool:
+    """예전에 기본으로 쓰던 사진 폴더 경로인지 봅니다."""
+    try:
+        return path.expanduser().resolve() == pictures_smart_pic().resolve()
+    except OSError:
+        return path.expanduser() == pictures_smart_pic()
+
+
 def default_save_dir() -> Path:
-    """맥 앱이 알려 준 실제 폴더가 있으면 그걸 쓰고, 없으면 사진 폴더의 Smart PIC 입니다."""
+    """맥 앱이 알려 준 실제 폴더가 있으면 그걸 쓰고, 없으면 동영상 폴더의 Smart PIC 입니다."""
     env = (os.getenv("SMARTPIC_CUT_SAVE_DIR") or "").strip()
     if env and not is_container_path(env):
-        return Path(env).expanduser()
-    return pictures_smart_pic()
+        chosen = Path(env).expanduser()
+        if not _is_old_pictures_default(chosen):
+            return chosen
+    return movies_smart_pic()
+
+
+def _write_settings(path: Path, user_chose: bool) -> None:
+    """고른 저장 폴더를 기억합니다. 이 파일은 git에 올리지 않습니다."""
+    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_PATH.write_text(
+        json.dumps({"path": str(path), "user_chose": bool(user_chose)}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
 
 def _read_settings() -> dict[str, Any]:
@@ -77,7 +101,12 @@ def _clean_path(raw: str) -> Path | None:
 
 def current_save_dir() -> Path:
     """지금 쓰는 저장 폴더입니다. 컨테이너 경로는 쓰지 않습니다."""
-    saved = _clean_path(str(_read_settings().get("path") or ""))
+    settings = _read_settings()
+    saved = _clean_path(str(settings.get("path") or ""))
+    # 예전 기본값만 동영상 폴더로 옮깁니다. 사용자가 나중에 사진 폴더를 직접 고르면 그대로 둡니다.
+    if saved is not None and _is_old_pictures_default(saved) and not settings.get("user_chose"):
+        _write_settings(movies_smart_pic(), user_chose=False)
+        return default_save_dir()
     if saved is not None:
         return saved
     return default_save_dir()
@@ -144,7 +173,7 @@ def status() -> dict[str, Any]:
     return {
         "path": str(path),
         "default_path": str(default),
-        "pictures_path": str(pictures_smart_pic()),
+        "movies_path": str(movies_smart_pic()),
         "is_default": str(path) == str(default),
         "exists": path.is_dir() if not is_container_path(path) else False,
         "writable": writable,
@@ -159,7 +188,7 @@ def set_save_dir(raw_path: str) -> dict[str, Any]:
     if not text:
         raise ValueError("저장 폴더를 알려 주세요.")
     if is_container_path(text):
-        raise ValueError("앱 안의 임시 폴더가 아니라, 사진 폴더의 Smart PIC 또는 직접 고른 폴더를 써 주세요.")
+        raise ValueError("앱 안의 임시 폴더가 아니라, 동영상 폴더의 Smart PIC 또는 직접 고른 폴더를 써 주세요.")
     target = Path(text).expanduser()
     if not target.is_absolute():
         raise ValueError("저장 폴더는 전체 경로로 알려 주세요.")
@@ -170,11 +199,7 @@ def set_save_dir(raw_path: str) -> dict[str, Any]:
             target.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise PermissionError(PERMISSION_NOTE) from exc
-    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    SETTINGS_PATH.write_text(
-        json.dumps({"path": str(target)}, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    _write_settings(target, user_chose=True)
     return status()
 
 

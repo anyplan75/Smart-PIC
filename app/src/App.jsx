@@ -986,10 +986,10 @@ export default function App() {
             </div>
             <label>저장 폴더</label>
             <div className="save-folder">
-              <p className="meta">{saveDir || "사진 폴더의 Smart PIC"}</p>
-              <p className="note">완성된 컷은 이 폴더에 장마다 따로 넣습니다. 기본 위치는 사진 폴더의 Smart PIC 입니다.</p>
+              <p className="meta">{saveDir || "동영상 폴더의 Smart PIC"}</p>
+              <p className="note">완성된 컷은 이 폴더에 장마다 따로 넣습니다. 기본 위치는 동영상 폴더의 Smart PIC 입니다.</p>
               {saveNeedPermission && (
-                <p className="error">사진 폴더에 쓸 권한이 없습니다. 폴더 고르기를 눌러 사진 폴더의 Smart PIC을 허락해 주세요.</p>
+                <p className="error">동영상 폴더에 쓸 권한이 없습니다. 폴더 고르기를 눌러 동영상 폴더의 Smart PIC을 허락해 주세요.</p>
               )}
               <div className="row tight">
                 <button type="button" className="ghost" onClick={chooseSaveFolder}>폴더 고르기</button>

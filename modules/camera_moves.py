@@ -6,7 +6,7 @@
 - 트럭 좌/우: 화면을 옆으로 밉니다.
 - 팬/틸트: 가로 또는 세로로 훑습니다.
 - 대각선 글라이드: 천천히 확대하며 대각선으로 움직입니다.
-- 미세 회전 줌: 천천히 확대하며 1.5~2.5도만 돌립니다.
+- 미세 회전 줌: 천천히 확대하며 3~4도 돌립니다.
 - 3D 원근 기울기: 화면을 살짝 기울여 깊이감을 줍니다.
 - 임팩트 줌: 처음 0.3초는 빠르게 다가간 뒤 천천히 이어집니다.
 - 핸드헬드: 낮은 주파수의 작은 흔들림입니다. 다른 기법과 같이 켤 수 있습니다.
@@ -83,14 +83,15 @@ MOVE_LABELS = {
 }
 
 SPEEDS = ("느림", "보통", "빠름")
-# 초당 화면 비율. 보통은 3%입니다.
+# 초당 화면 비율. 이 값에 컷 길이(초)를 곱해 전체 이동량을 만듭니다.
+# 3초 보통 컷이면 0.045 * 3 = 13.5% 입니다.
 SPEED_RATE = {
-    "느림": 0.025,
-    "보통": 0.030,
-    "빠름": 0.035,
-    "미세": 0.025,
-    "subtle": 0.025,
-    "low": 0.025,
+    "느림": 0.040,
+    "보통": 0.045,
+    "빠름": 0.050,
+    "미세": 0.040,
+    "subtle": 0.040,
+    "low": 0.040,
 }
 MOTION_STYLES = ("연속 흐름", "부드러운 멈춤")
 PACKAGES = (
@@ -117,8 +118,8 @@ PACKAGE_MOVES = {
     "갤러리 클래식": ("dolly_in", "pan", "dolly_out", "tilt"),
     "다이내믹 스토리": ("impact_zoom", "truck_left", "glide", "tilt", "truck_right", "impact_zoom"),
 }
-MIN_ZOOM = 1.15
-ENGINE_ID = "2d-flow-115"
+MIN_ZOOM = 1.25
+ENGINE_ID = "2d-flow-125"
 
 
 def normalize_speed(value: str | None) -> str:
@@ -134,6 +135,19 @@ def normalize_speed(value: str | None) -> str:
 def speed_rate(value: str | None) -> float:
     """초당 화면 비율을 돌려줍니다."""
     return float(SPEED_RATE[normalize_speed(value)])
+
+
+def clip_travel(speed: str | None, duration: float) -> float:
+    """
+    컷 전체 이동량입니다.
+    초당 비율에 길이를 곱합니다. 3초를 한 번에 더하지 않습니다.
+    """
+    return speed_rate(speed) * max(0.8, float(duration))
+
+
+def _span(duration: float, amount_at_3s: float) -> float:
+    """3초 컷 기준 최소량을 컷 길이에 맞춰 늘리거나 줄입니다."""
+    return float(amount_at_3s) * (max(0.8, float(duration)) / 3.0)
 
 
 def normalize_motion_style(value: str | None) -> str:
@@ -398,14 +412,13 @@ def plan_base_zoom(
     motion_style: str = "연속 흐름",
 ) -> float:
     """
-    화면 비율에 맞춘 뒤 최소 1.15배로 시작합니다.
+    화면 비율에 맞춘 뒤 최소 1.25배로 시작합니다.
     팬·틸트·트럭·회전이 가장자리에 닿으면 확대를 더 올려, 이동이 멈추지 않게 합니다.
     """
     name = normalize_camera(move)
     if int(src_w) < 2 or int(src_h) < 2 or int(dst_w) < 2 or int(dst_h) < 2:
         # 사진 크기를 모를 때는 예전처럼 여유 확대만 계산합니다.
-        rate = speed_rate(speed)
-        travel = rate * max(0.8, float(duration))
+        travel = clip_travel(speed, duration)
         shake = 0.012 if handheld or name == "handheld" else 0.0
         return max(MIN_ZOOM, 1.0 / max(0.35, 1.0 - (travel + shake * 2.0 + 0.04)))
 
@@ -451,7 +464,9 @@ def frame_pose(
     """
     name = normalize_camera(move)
     rate = speed_rate(speed)
-    travel = rate * max(0.8, float(duration))
+    # 초당 비율 × 길이. 팬·트럭·틸트의 전체 이동, 돌리의 전체 확대에 씁니다.
+    travel = clip_travel(speed, duration)
+    seconds = max(0.8, float(duration))
     p = max(0.0, min(1.0, float(progress)))
     zoom = float(base_zoom)
     pan_x = 0.0
@@ -460,35 +475,40 @@ def frame_pose(
     tilt = 0.0
 
     if name == "dolly_in":
-        zoom = base_zoom + travel * p
+        # 3초 컷에서 최소 12%. 느림 12%, 보통 13.5%, 빠름 15%.
+        zoom = base_zoom + max(travel, _span(seconds, 0.12)) * p
     elif name == "dolly_out":
-        zoom = base_zoom + travel * (1.0 - p)
+        zoom = base_zoom + max(travel, _span(seconds, 0.12)) * (1.0 - p)
     elif name == "truck_left":
-        pan_x = travel * (0.5 - p)
+        pan_x = max(travel, _span(seconds, 0.10)) * (0.5 - p)
     elif name == "truck_right":
-        pan_x = travel * (p - 0.5)
+        pan_x = max(travel, _span(seconds, 0.10)) * (p - 0.5)
     elif name == "pan":
-        pan_x = pan_direction(focus_x) * travel * (p - 0.5)
+        pan_x = pan_direction(focus_x) * max(travel, _span(seconds, 0.10)) * (p - 0.5)
     elif name == "tilt":
-        pan_y = tilt_direction(focus_y) * travel * (p - 0.5)
+        pan_y = tilt_direction(focus_y) * max(travel, _span(seconds, 0.10)) * (p - 0.5)
     elif name == "glide":
-        zoom = base_zoom + travel * 0.45 * p
-        pan_x = travel * 0.72 * (p - 0.5)
-        pan_y = travel * 0.48 * (p - 0.5) * (-1.0 if focus_y > 0.5 else 1.0)
+        # 3초 기준 확대 10%, 가로·세로 각 8%. 속도가 더 빠르면 그만큼 더 움직입니다.
+        zoom_delta = max(travel, _span(seconds, 0.10))
+        shift = max(travel * 0.80, _span(seconds, 0.08))
+        zoom = base_zoom + zoom_delta * p
+        pan_x = shift * (p - 0.5)
+        pan_y = shift * (p - 0.5) * (-1.0 if focus_y > 0.5 else 1.0)
     elif name == "rotate_zoom":
-        zoom = base_zoom + travel * 0.7 * p
-        degrees = 1.5 + 1.0 * min(1.0, (rate - 0.025) / 0.010)
+        # 3초 기준 확대 12%, 회전은 속도에 따라 3~4도.
+        zoom = base_zoom + max(travel, _span(seconds, 0.12)) * p
+        degrees = 3.0 + 1.0 * min(1.0, max(0.0, (rate - 0.040) / 0.010))
         angle = degrees * (p - 0.5)
     elif name == "perspective":
-        zoom = base_zoom + travel * 0.35 * p
+        zoom = base_zoom + max(travel * 0.70, _span(seconds, 0.08)) * p
         tilt = (0.045 + 0.02 * p) * (1.0 if focus_x <= 0.5 else -1.0)
-        pan_x = travel * 0.25 * (p - 0.5)
+        pan_x = max(travel * 0.45, _span(seconds, 0.06)) * (p - 0.5)
     elif name == "impact_zoom":
-        zoom = base_zoom + travel * 1.15 * p
+        zoom = base_zoom + max(travel, _span(seconds, 0.12)) * 1.15 * p
     elif name == "handheld":
-        zoom = base_zoom + travel * 0.25 * p
-        pan_x = travel * 0.35 * (p - 0.5)
-        pan_y = travel * 0.22 * (0.5 - p)
+        zoom = base_zoom + max(travel * 0.45, _span(seconds, 0.06)) * p
+        pan_x = max(travel * 0.55, _span(seconds, 0.06)) * (p - 0.5)
+        pan_y = max(travel * 0.35, _span(seconds, 0.04)) * (0.5 - p)
 
     if handheld or name == "handheld":
         import math

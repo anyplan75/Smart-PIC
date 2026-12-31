@@ -522,9 +522,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSHomeDirectory().contains("/Library/Containers/")
     }
 
-    /// 사진 앱이 쓰는 실제 사진 폴더 안의 Smart PIC 입니다. 보안 상자 안의 가짜 집이 아닙니다.
+    /// 실제 동영상 폴더 안의 Smart PIC 입니다. 보안 상자 안의 가짜 집이 아닙니다.
     private func defaultCutSaveDir() -> URL {
+        realHome().appendingPathComponent("Movies", isDirectory: true).appendingPathComponent("Smart PIC", isDirectory: true)
+    }
+
+    /// 예전에 기본으로 쓰던 사진 폴더의 Smart PIC 입니다.
+    private func oldPicturesSaveDir() -> URL {
         realHome().appendingPathComponent("Pictures", isDirectory: true).appendingPathComponent("Smart PIC", isDirectory: true)
+    }
+
+    private func isOldPicturesDefault(_ url: URL) -> Bool {
+        url.standardizedFileURL.path == oldPicturesSaveDir().standardizedFileURL.path
     }
 
     private func currentSaveDir() -> URL {
@@ -532,7 +541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func normalizeSaveChoice(_ url: URL) -> URL {
-        if url.lastPathComponent == "Pictures" {
+        if url.lastPathComponent == "Movies" || url.lastPathComponent == "Pictures" {
             return url.appendingPathComponent("Smart PIC", isDirectory: true)
         }
         return url
@@ -552,11 +561,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
-    /// 보안 상자에서는 폴더 고르기로 사진 폴더 권한을 받고, 다음에도 그 권한을 씁니다.
+    /// 보안 상자에서는 폴더 고르기로 동영상 폴더 권한을 받고, 다음에도 그 권한을 씁니다.
     private func ensureSavePermission(allowPrompt: Bool) {
-        if loadBookmarkedSaveDir() != nil {
-            inheritSaveFolder()
-            return
+        if let bookmarked = loadBookmarkedSaveDir() {
+            // 예전 기본 저장 위치인 사진 폴더는 동영상 폴더로 바꿉니다.
+            if isOldPicturesDefault(bookmarked) {
+                scopedSaveDir = nil
+                UserDefaults.standard.removeObject(forKey: saveBookmarkKey)
+            } else {
+                inheritSaveFolder()
+                return
+            }
         }
         if isSandboxed() && allowPrompt, let chosen = askForSaveFolder() {
             let folder = normalizeSaveChoice(chosen)
@@ -577,9 +592,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             panel.canChooseDirectories = true
             panel.allowsMultipleSelection = false
             panel.canCreateDirectories = true
-            panel.message = "촬영 컷을 넣을 폴더를 고르세요. 기본은 사진 폴더의 Smart PIC 입니다."
+            panel.message = "촬영 컷을 넣을 폴더를 고르세요. 기본은 동영상 폴더의 Smart PIC 입니다."
             panel.prompt = "이 폴더 사용"
-            panel.directoryURL = self.realHome().appendingPathComponent("Pictures", isDirectory: true)
+            panel.directoryURL = self.realHome().appendingPathComponent("Movies", isDirectory: true)
             panel.begin { result in
                 if result == .OK {
                     chosen = panel.url
@@ -690,9 +705,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             panel.canChooseDirectories = true
             panel.allowsMultipleSelection = false
             panel.canCreateDirectories = true
-            panel.message = "촬영 컷을 넣을 폴더를 고르세요. 기본은 사진 폴더의 Smart PIC 입니다."
+            panel.message = "촬영 컷을 넣을 폴더를 고르세요. 기본은 동영상 폴더의 Smart PIC 입니다."
             panel.prompt = "이 폴더 사용"
-            panel.directoryURL = self.scopedSaveDir ?? self.realHome().appendingPathComponent("Pictures", isDirectory: true)
+            panel.directoryURL = self.scopedSaveDir ?? self.realHome().appendingPathComponent("Movies", isDirectory: true)
             panel.begin { result in
                 guard result == .OK, let chosen = panel.url else { return }
                 let folder = self.normalizeSaveChoice(chosen)
