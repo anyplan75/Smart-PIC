@@ -23,6 +23,7 @@ import numpy as np
 import soundfile as sf
 from PIL import Image, ImageDraw, ImageFont
 
+from modules.output_codec import current_codec, ffmpeg_video_args, graded_name
 from modules.presets import final_canvas, get_preset, output_size, project_aspect
 from server.project_store import ROOT_DIR, find_audio, load_project_json, save_project_json
 
@@ -135,7 +136,7 @@ def pass1_grade_clips(
             raise RuntimeError("cancelled")
         name = item.get("file")
         source = clips_dir / str(name)
-        graded = graded_dir / str(name)
+        graded = graded_dir / graded_name(str(name))
         previous = checkpoints.get(str(name)) or {}
         if progress:
             progress(step - 1, total, f"{total}장 중 {step}번째 컷의 색을 맞추는 중입니다")
@@ -156,7 +157,7 @@ def pass1_grade_clips(
             f"fps={FPS},"
             f"lut3d=file='{lut_escaped}',"
             f"{look}"
-            f"format=yuv420p"
+            f"{'format=yuv422p10le' if current_codec() == 'prores_lt' else 'format=yuv420p'}"
         )
         cmd = [
             "ffmpeg",
@@ -166,24 +167,13 @@ def pass1_grade_clips(
             "-vf",
             vf,
             "-an",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-preset",
-            "veryfast",
-            "-colorspace",
-            "bt709",
-            "-color_primaries",
-            "bt709",
-            "-color_trc",
-            "bt709",
+            *ffmpeg_video_args(),
             str(graded),
         ]
         _run(cmd)
         checkpoints[str(name)] = {
             "done": True,
-            "graded": f"clips/graded/{name}",
+            "graded": f"clips/graded/{graded.name}",
             "preset": preset["name"],
         }
         processed += 1

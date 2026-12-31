@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from modules.ai_bridge import DEFAULT_BUDGET_KRW, ai_status, estimate_storyboard_cost
-from modules.audio_analyzer import analyze_project
 from modules.camera_moves import (
     apply_card_durations,
     apply_package_to_cards,
@@ -18,6 +17,7 @@ from modules.camera_moves import (
     normalize_package,
     normalize_speed,
     pick_auto_camera,
+    snap_cut_duration,
 )
 from modules.presets import list_preset_names, normalize_aspect
 from server.project_store import load_project_json, save_project_json
@@ -135,7 +135,7 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
             duration = float(card.get("duration") if card.get("duration") not in (None, "") else 3.0)
         except (TypeError, ValueError):
             duration = 3.0
-        duration = max(0.8, min(12.0, duration))
+        duration = snap_cut_duration(duration)
         try:
             depth_strength = float(card.get("depth_strength") if card.get("depth_strength") not in (None, "") else 50)
         except (TypeError, ValueError):
@@ -209,8 +209,6 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
         budget_krw = DEFAULT_BUDGET_KRW
     budget_krw = max(0, budget_krw)
 
-    old_order = [str(item.get("preprocessed_name") or item.get("raw_name")) for item in photos]
-    new_order = [str(item.get("preprocessed_name") or item.get("raw_name")) for item in ordered_photos]
     data["photos"] = ordered_photos
     data["storyboard"] = {
         "preset": preset,
@@ -239,8 +237,6 @@ def save_storyboard(project_dir: Path, payload: dict[str, Any]) -> dict[str, Any
     data["video"] = video
     save_project_json(project_dir, data)
 
-    if old_order != new_order and (data.get("audio") or {}).get("ok"):
-        data = analyze_project(project_dir)
     data = load_project_json(project_dir)
     data = apply_card_durations(data)
     save_project_json(project_dir, data)

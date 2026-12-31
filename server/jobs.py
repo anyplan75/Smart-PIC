@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 from modules.ai_bridge import estimate_storyboard_cost
-from modules.audio_analyzer import analyze_project
 from modules.camera_moves import apply_card_durations
 from modules.fcpxml_exporter import export_fcpxml
 from modules.post_ffmpeg import pass1_grade_clips, pass2_assemble
@@ -142,7 +141,8 @@ def _ensure_cards(project_dir: Path) -> dict[str, Any]:
             "preset": story.get("preset") or "따뜻한 필름",
             "aspect": story.get("aspect") or "16:9",
             "cards": default_cards(photos, auto_camera=True),
-            "cinematic_auto": True,
+            "cinematic_auto": False,
+            "lock_durations": True,
             "intro_title": story.get("intro_title") or data.get("name") or "",
         },
     )
@@ -167,14 +167,11 @@ def _run_prepare(project_id: str, project_dir: Path) -> None:
         restore_storyboard_order(project_dir)
         if _cancelled(project_id):
             raise JobCancelled()
-        _progress(project_id, "analyze", 0, 1, "음악을 분석합니다")
-        analyze_project(project_dir)
-        data = load_project_json(project_dir)
+        _progress(project_id, "analyze", 0, 1, "사진마다 컷 길이를 맞춥니다")
+        data = _ensure_cards(project_dir)
         data = apply_card_durations(data)
         save_project_json(project_dir, data)
-        data = _ensure_cards(project_dir)
-        # 시나리오는 세부 모드의 단추를 눌렀을 때만 제미나이에 묻습니다.
-        _progress(project_id, "analyze", 1, 1, "사진과 음악 분석이 끝났습니다")
+        _progress(project_id, "analyze", 1, 1, "사진 카드가 준비됐습니다")
         _update(
             project_id,
             status="prepared",
@@ -220,13 +217,11 @@ def _run_job(project_id: str, project_dir: Path) -> None:
 
         if _cancelled(project_id):
             raise JobCancelled()
-        _progress(project_id, "analyze", 0, 1, "음악을 분석합니다")
-        analyze_project(project_dir)
-        data = load_project_json(project_dir)
+        _progress(project_id, "analyze", 0, 1, "사진마다 컷 길이를 맞춥니다")
+        data = _ensure_cards(project_dir)
         data = apply_card_durations(data)
         save_project_json(project_dir, data)
-        _ensure_cards(project_dir)
-        _progress(project_id, "analyze", 1, 1, "음악 분석이 끝났습니다")
+        _progress(project_id, "analyze", 1, 1, "사진 카드가 준비됐습니다")
 
         if _cancelled(project_id):
             raise JobCancelled()
@@ -416,14 +411,17 @@ def _export_cut_files(project_dir: Path, indexes: list[int]) -> list[dict[str, A
         photo_guess = str((cards[index] if index < len(cards) else {}).get("photo") or "")
         clip = motion.get(index) or by_photo.get(photo_guess) or {}
         source_name = str(clip.get("file") or f"clip_{index:03d}.mp4")
-        graded = project_dir / "clips" / "graded" / source_name
+        from modules.output_codec import graded_name, status as codec_status
+
+        graded = project_dir / "clips" / "graded" / graded_name(source_name)
         raw = project_dir / "clips" / source_name
         source = graded if graded.is_file() else raw
+        ext = str(codec_status().get("extension") or ".mp4")
         if not source.is_file():
             continue
         photo = str((cards[index] if index < len(cards) else {}).get("photo") or clip.get("photo") or f"photo_{index + 1}")
         stem = Path(photo).stem
-        dest_name = f"{index + 1:03d}_{stem}.mp4"
+        dest_name = f"{index + 1:03d}_{stem}{ext}"
         dest = cuts_dir / dest_name
         shutil.copy2(source, dest)
         item = {
@@ -468,7 +466,9 @@ def _run_cut_job(project_id: str, project_dir: Path, indexes: list[int] | None) 
                 raise JobCancelled() from exc
             raise
         restore_storyboard_order(project_dir)
-        analyze_project(project_dir)
+        data = _ensure_cards(project_dir)
+        data = apply_card_durations(data)
+        save_project_json(project_dir, data)
         data = load_project_json(project_dir)
         story = dict(data.get("storyboard") or {})
         photos = list(data.get("photos") or [])
@@ -481,7 +481,7 @@ def _run_cut_job(project_id: str, project_dir: Path, indexes: list[int] | None) 
                 "preset": story.get("preset") or "따뜻한 필름",
                 "aspect": story.get("aspect") or "16:9",
                 "cards": cards,
-                "cinematic_auto": True,
+                "cinematic_auto": False,
                 "lock_durations": True,
             },
         )

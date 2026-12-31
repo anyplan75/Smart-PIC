@@ -1,11 +1,12 @@
 """
 사진에 움직임을 넣는 모듈.
 
-제미나이가 정한 남길 구도는 유지합니다.
-카메라가 움직이도록 조금 다가가되, 4배까지 키워 구도를 없애지는 않습니다.
-이동 속도는 초당 화면 비율로 맞추고, 기본은 초당 4~5%입니다.
-3초 컷이면 돌리는 약 12~15% 확대되고, 팬은 화면의 약 12~15%를 움직입니다.
-기본 곡선은 가운데가 일정한 속도이고, 양 끝 10%만 살짝 느려집니다.
+기본 오버스캔은 1.25배입니다.
+돌리는 12~18% 확대하거나 줄이고, 팬·틸트·트럭은 화면의 10~15%를 움직입니다.
+대각선 글라이드는 10% 확대와 가로·세로 각 8% 이동, 미세 회전 줌은 12% 확대와 3~4도 회전입니다.
+기본 곡선은 선형이고, 양 끝 5%만 완화합니다.
+제미나이 구도 판단이 있으면 그 구도를 남기면서 이 이동량이 보이게 합니다.
+4배까지 키워 구도를 없애지 않습니다.
 장면은 OpenCV warpAffine / warpPerspective 와 INTER_CUBIC 으로
 소수점 위치까지 그려, 정수 반올림 때문에 끊기지 않게 합니다.
 FFmpeg zoompan 은 쓰지 않습니다.
@@ -252,6 +253,14 @@ def _encode_frames(frames: list[np.ndarray], out_path: Path, width: int, height:
         "yuv420p",
         "-preset",
         "veryfast",
+        "-x264-params",
+        "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
         str(out_path),
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -316,6 +325,9 @@ def render_clip(
         ),
     )
     frames: list[np.ndarray] = []
+    start_zoom = base_zoom
+    end_zoom = base_zoom
+    start_cx = start_cy = end_cx = end_cy = 0.0
     for i in range(frame_count):
         t = i / float(frame_count - 1)
         progress = motion_progress(t, style_name, camera, duration)
@@ -333,6 +345,15 @@ def render_clip(
         )
         pose = constrain_pose(pose, framed, src_w, src_h, width, height)
         max_zoom = float(pose["max_zoom"])
+        cx, cy, _scale = _view_center(
+            src_w, src_h, width, height, focus_x, focus_y, pose["zoom"], pose["pan_x"], pose["pan_y"]
+        )
+        if i == 0:
+            start_zoom = float(pose["zoom"])
+            start_cx, start_cy = float(cx), float(cy)
+        if i == frame_count - 1:
+            end_zoom = float(pose["zoom"])
+            end_cx, end_cy = float(cx), float(cy)
         if use_pillar:
             frame = _render_blur_pillar_frame(
                 image,
@@ -360,6 +381,14 @@ def render_clip(
             )
         frames.append(frame)
     _encode_frames(frames, out_path, width, height)
+    zoom_delta = end_zoom - start_zoom
+    center_delta = ((end_cx - start_cx) ** 2 + (end_cy - start_cy) ** 2) ** 0.5
+    print(
+        f"첫 프레임 확대 {start_zoom:.4f} 중심 {start_cx:.2f},{start_cy:.2f} / "
+        f"마지막 프레임 확대 {end_zoom:.4f} 중심 {end_cx:.2f},{end_cy:.2f} / "
+        f"확대 변화 {zoom_delta:.4f} 중심 이동 {center_delta:.2f}",
+        flush=True,
+    )
     return {
         "file": out_path.name,
         "frames": frame_count,
@@ -375,6 +404,12 @@ def render_clip(
         "base_zoom": round(base_zoom, 4),
         "max_zoom": round(max_zoom, 4),
         "framing_ok": bool(framed.get("ok")),
+        "start_zoom": round(start_zoom, 4),
+        "end_zoom": round(end_zoom, 4),
+        "start_center": [round(start_cx, 2), round(start_cy, 2)],
+        "end_center": [round(end_cx, 2), round(end_cy, 2)],
+        "zoom_delta": round(zoom_delta, 4),
+        "center_delta": round(center_delta, 2),
     }
 
 

@@ -118,9 +118,11 @@ PACKAGE_MOVES = {
     "갤러리 클래식": ("dolly_in", "pan", "dolly_out", "tilt"),
     "다이내믹 스토리": ("impact_zoom", "truck_left", "glide", "tilt", "truck_right", "impact_zoom"),
 }
-MIN_ZOOM = 1.22
-ENGINE_ID = "2d-frame-move"
-MOTION_ZOOM_CAP = 1.35
+MIN_ZOOM = 1.25
+ENGINE_ID = "2d-overscan-125"
+MOTION_ZOOM_CAP = 1.55
+DOLLY_AMOUNT = {"느림": 0.12, "보통": 0.15, "빠름": 0.18}
+PAN_AMOUNT = {"느림": 0.10, "보통": 0.125, "빠름": 0.15}
 
 
 def normalize_speed(value: str | None) -> str:
@@ -231,7 +233,8 @@ def apply_package_to_cards(cards: list[dict[str, Any]], package: str) -> list[di
         item["intensity"] = "미세" if speed == "느림" else "보통"
         item["motion_style"] = "연속 흐름"
         item["handheld"] = handheld
-        item["mode"] = "2d"
+        if str(item.get("mode") or "") not in {"2d", "25d", "ai"}:
+            item["mode"] = "2d"
         next_cards.append(item)
     return next_cards
 
@@ -276,8 +279,7 @@ def tilt_direction(focus_y: float) -> float:
 def motion_progress(t: float, style: str, move: str, duration: float) -> float:
     """
     0~1 진행도를 움직임 곡선으로 바꿉니다.
-    기본은 가운데가 일정한 속도이고, 양 끝 10%만 살짝 느려집니다.
-    끝에서도 속도가 0이 되지 않아 컷이 멈추지 않습니다.
+    기본은 선형이고, 양 끝 5%만 살짝 완화합니다.
     """
     t = max(0.0, min(1.0, float(t)))
     name = normalize_camera(move)
@@ -285,7 +287,14 @@ def motion_progress(t: float, style: str, move: str, duration: float) -> float:
         return _impact_progress(t, duration)
     if normalize_motion_style(style) == "부드러운 멈춤":
         return _speed_curve(t, edge=0.22, min_speed=0.38)
-    return _speed_curve(t, edge=0.10, min_speed=0.62)
+    edge = 0.05
+    if t < edge:
+        u = t / edge
+        return edge * (u * u * (3.0 - 2.0 * u))
+    if t > 1.0 - edge:
+        u = (1.0 - t) / edge
+        return 1.0 - edge * (u * u * (3.0 - 2.0 * u))
+    return t
 
 
 def _speed_curve(t: float, edge: float, min_speed: float) -> float:
@@ -417,11 +426,10 @@ def plan_base_zoom(
     4배까지 올려 구도를 없애지는 않습니다.
     """
     name = normalize_camera(move)
-    _ = (speed, duration, handheld, src_w, src_h, dst_w, dst_h, focus_x, focus_y, motion_style)
-    if name in {"dolly_in", "impact_zoom", "rotate_zoom", "glide", "perspective"}:
-        return 1.0
+    _ = (duration, handheld, src_w, src_h, dst_w, dst_h, focus_x, focus_y, motion_style)
+    amount = DOLLY_AMOUNT[normalize_speed(speed)]
     if name == "dolly_out":
-        return 1.28
+        return min(MOTION_ZOOM_CAP, MIN_ZOOM * (1.0 + amount))
     return MIN_ZOOM
 
 
@@ -441,9 +449,9 @@ def frame_pose(
     pan_x / pan_y 는 출력 화면 가로·세로에 대한 비율입니다.
     """
     name = normalize_camera(move)
-    rate = speed_rate(speed)
-    # 초당 비율 × 길이. 팬·트럭·틸트의 전체 이동, 돌리의 전체 확대에 씁니다.
-    travel = clip_travel(speed, duration)
+    speed_name = normalize_speed(speed)
+    rate = speed_rate(speed_name)
+    travel = clip_travel(speed_name, duration)
     seconds = max(0.8, float(duration))
     p = max(0.0, min(1.0, float(progress)))
     zoom = float(base_zoom)
@@ -451,31 +459,28 @@ def frame_pose(
     pan_y = 0.0
     angle = 0.0
     tilt = 0.0
+    dolly = DOLLY_AMOUNT[speed_name]
+    pan_amount = PAN_AMOUNT[speed_name]
 
     if name == "dolly_in":
-        # 3초 컷에서 시작과 끝이 분명히 다르게, 최소 22% 확대합니다.
-        zoom = base_zoom + max(travel, _span(seconds, 0.22)) * p
+        zoom = base_zoom * (1.0 + dolly * p)
     elif name == "dolly_out":
-        zoom = base_zoom + max(travel, _span(seconds, 0.22)) * (1.0 - p)
+        zoom = base_zoom * (1.0 - dolly * p / (1.0 + dolly))
     elif name == "truck_left":
-        pan_x = max(travel, _span(seconds, 0.18)) * (0.5 - p)
+        pan_x = pan_amount * (0.5 - p)
     elif name == "truck_right":
-        pan_x = max(travel, _span(seconds, 0.18)) * (p - 0.5)
+        pan_x = pan_amount * (p - 0.5)
     elif name == "pan":
-        pan_x = pan_direction(focus_x) * max(travel, _span(seconds, 0.18)) * (p - 0.5)
+        pan_x = pan_direction(focus_x) * pan_amount * (p - 0.5)
     elif name == "tilt":
-        pan_y = tilt_direction(focus_y) * max(travel, _span(seconds, 0.18)) * (p - 0.5)
+        pan_y = tilt_direction(focus_y) * pan_amount * (p - 0.5)
     elif name == "glide":
-        # 3초 기준 확대 10%, 가로·세로 각 8%. 속도가 더 빠르면 그만큼 더 움직입니다.
-        zoom_delta = max(travel, _span(seconds, 0.10))
-        shift = max(travel * 0.80, _span(seconds, 0.08))
-        zoom = base_zoom + zoom_delta * p
-        pan_x = shift * (p - 0.5)
-        pan_y = shift * (p - 0.5) * (-1.0 if focus_y > 0.5 else 1.0)
+        zoom = base_zoom * (1.0 + 0.10 * p)
+        pan_x = 0.08 * (p - 0.5)
+        pan_y = 0.08 * (p - 0.5) * (-1.0 if focus_y > 0.5 else 1.0)
     elif name == "rotate_zoom":
-        # 3초 기준 확대 12%, 회전은 속도에 따라 3~4도.
-        zoom = base_zoom + max(travel, _span(seconds, 0.12)) * p
-        degrees = 3.0 + 1.0 * min(1.0, max(0.0, (rate - 0.040) / 0.010))
+        zoom = base_zoom * (1.0 + 0.12 * p)
+        degrees = 3.0 if speed_name == "느림" else (4.0 if speed_name == "빠름" else 3.5)
         angle = degrees * (p - 0.5)
     elif name == "perspective":
         zoom = base_zoom + max(travel * 0.70, _span(seconds, 0.08)) * p
@@ -596,40 +601,54 @@ def motion_state(
     }
 
 
+def snap_cut_duration(value: Any) -> float:
+    """컷 길이를 3초, 4초, 5초 중 가까운 값으로 맞춥니다."""
+    try:
+        duration = float(value)
+    except (TypeError, ValueError):
+        duration = 3.0
+    if duration in (3.0, 4.0, 5.0):
+        return duration
+    if duration < 3.5:
+        return 3.0
+    if duration < 4.5:
+        return 4.0
+    return 5.0
+
+
 def apply_card_durations(data: dict[str, Any]) -> dict[str, Any]:
-    """세부 모드에서 재생 길이를 잠근 경우에만 컷 시간표를 그 값으로 다시 맞춥니다."""
+    """카드에 적은 3·4·5초로 컷 시간표를 만듭니다. 음악 분석은 쓰지 않습니다."""
     story = data.get("storyboard") or {}
-    if not story.get("lock_durations"):
-        return data
     cards = list(story.get("cards") or [])
-    audio = dict(data.get("audio") or {})
-    cuts = list(audio.get("cuts") or [])
-    if not cards or not cuts:
+    photos = list(data.get("photos") or [])
+    if not cards and not photos:
         return data
-    by_photo = {str(card.get("photo") or ""): card for card in cards}
-    changed = False
+    by_card = {str(card.get("photo") or ""): card for card in cards}
+    names = [str(card.get("photo") or "") for card in cards if card.get("photo")]
+    photo_by_name = {str(photo.get("preprocessed_name") or photo.get("raw_name") or ""): photo for photo in photos}
+    if not names:
+        names = [str(photo.get("preprocessed_name") or photo.get("raw_name") or "") for photo in photos]
     start = 0.0
-    next_cuts: list[dict[str, Any]] = []
-    for cut in cuts:
-        card = by_photo.get(str(cut.get("photo") or "")) or {}
-        duration = cut.get("duration")
-        if card.get("duration") not in (None, ""):
-            try:
-                duration = float(card.get("duration"))
-                changed = True
-            except (TypeError, ValueError):
-                duration = cut.get("duration")
-        duration = max(0.8, min(12.0, float(duration or 3.0)))
+    built = []
+    for name in names:
+        card = by_card.get(name) or {}
+        photo = photo_by_name.get(name) or {}
+        duration = snap_cut_duration(card.get("duration") if card.get("duration") not in (None, "") else 3.0)
         end = start + duration
-        item = dict(cut)
-        item["start"] = round(start, 3)
-        item["end"] = round(end, 3)
-        item["duration"] = round(duration, 3)
-        next_cuts.append(item)
+        built.append(
+            {
+                "photo": name,
+                "start": round(start, 3),
+                "end": round(end, 3),
+                "duration": round(duration, 3),
+                "focus_x": photo.get("focus_x"),
+                "focus_y": photo.get("focus_y"),
+            }
+        )
         start = end
-    if not changed:
-        return data
-    audio["cuts"] = next_cuts
+    audio = dict(data.get("audio") or {})
+    audio["cuts"] = built
     audio["duration_sec"] = round(start, 3)
+    audio["ok"] = True
     data["audio"] = audio
     return data

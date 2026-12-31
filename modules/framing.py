@@ -45,7 +45,7 @@ def fallback_framing(reason: str) -> dict[str, Any]:
         "keep_y": 0.0,
         "keep_w": 1.0,
         "keep_h": 1.0,
-        "max_zoom": 1.22,
+        "max_zoom": 1.55,
         "focus_x": 0.5,
         "focus_y": 0.5,
         "focus_from_model": False,
@@ -73,7 +73,7 @@ def normalize_framing(raw: dict[str, Any] | None, reason: str = "") -> dict[str,
     keep_w = min(max(keep_w, 0.2), 1.0 - keep_x)
     keep_h = min(max(keep_h, 0.2), 1.0 - keep_y)
     # 구도를 해치지 않는 한도만 받습니다. 4배 같은 큰 값은 받지 않습니다.
-    max_zoom = min(max(max_zoom, 1.0), 1.35)
+    max_zoom = min(max(max_zoom, 1.0), 1.55)
     focus_x = keep_x + keep_w / 2.0
     focus_y = keep_y + keep_h / 2.0
     focus_from_model = False
@@ -299,11 +299,10 @@ def allowed_max_zoom(framing: dict[str, Any], src_w: int, src_h: int, dst_w: int
     """구도는 지키되, 움직임이 사라질 만큼 한도를 1.0에 묶지 않습니다. 4배까지는 올리지 않습니다."""
     from modules.camera_moves import MIN_ZOOM, MOTION_ZOOM_CAP
 
-    gemini_max = float(framing.get("max_zoom") or MIN_ZOOM)
-    keep_fit = fit_zoom_for_keep(framing, src_w, src_h, dst_w, dst_h)
-    # 남길 구도가 화면보다 커서 1.0만 가능하다는 계산이어도, 움직임 여유는 남깁니다.
-    room = max(gemini_max, MIN_ZOOM, min(keep_fit, MOTION_ZOOM_CAP))
-    return max(MIN_ZOOM, min(MOTION_ZOOM_CAP, room))
+    # 구도 판단이 있어도 돌리 18%·글라이드 10%가 보이게 1.55배까지는 허용합니다.
+    # 4배까지 올려 구도를 없애지는 않습니다.
+    _ = (framing, src_w, src_h, dst_w, dst_h, MIN_ZOOM)
+    return MOTION_ZOOM_CAP
 
 
 def constrain_pose(
@@ -333,11 +332,18 @@ def constrain_pose(
         return _keep_visible(window, framing, src_w, src_h)
 
     if not visible(zoom, pan_x, pan_y):
-        pan_x *= 0.35
-        pan_y *= 0.35
-    if not visible(zoom, pan_x, pan_y):
-        pan_x = 0.0
-        pan_y = 0.0
+        # 구도가 잘리면 확대를 조금씩 올려, 요청한 이동량이 보이게 합니다.
+        trial = zoom
+        while trial + 0.02 <= max_zoom and not visible(trial, pan_x, pan_y):
+            trial = min(max_zoom, trial + 0.02)
+        if visible(trial, pan_x, pan_y):
+            zoom = trial
+        else:
+            pan_x *= 0.7
+            pan_y *= 0.7
+            if not visible(zoom, pan_x, pan_y):
+                pan_x *= 0.5
+                pan_y *= 0.5
     return {
         "zoom": float(zoom),
         "pan_x": float(pan_x),

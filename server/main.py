@@ -278,18 +278,23 @@ def _save_uploads(files: list[UploadFile], dest_dir: Path, allowed: set[str]) ->
 
 
 def _prepare_ui_project(project_dir: Path, preset: str, aspect: str) -> dict[str, Any]:
+    from modules.camera_moves import apply_card_durations
+
     preprocess_project(project_dir)
-    analyze_project(project_dir)
     data = load_project_json(project_dir)
-    return save_storyboard(
+    data = save_storyboard(
         project_dir,
         {
             "preset": preset,
             "aspect": aspect,
             "cards": default_cards(list(data.get("photos") or [])),
+            "lock_durations": True,
             "intro_title": data.get("name") or "",
         },
     )
+    data = apply_card_durations(data)
+    save_project_json(project_dir, data)
+    return load_project_json(project_dir)
 
 
 def _waveform_peaks(audio_path: Path, buckets: int = 240) -> list[float]:
@@ -410,20 +415,15 @@ async def api_ui_mac_projects(
         photo_paths = _save_uploads(photos or [], tmp_dir / "photos", IMAGE_EXTS)
         if not photo_paths:
             raise HTTPException(status_code=400, detail="사진을 한 장 이상 넣어 주세요.")
-        audio_path = None
-        if audio is not None and audio.filename:
-            saved = _save_uploads([audio], tmp_dir / "audio", AUDIO_EXTS)
-            audio_path = saved[0] if saved else None
-            if audio_path is None:
-                raise HTTPException(status_code=400, detail="이 음악 파일은 받을 수 없습니다. mp3, wav, m4a 같은 음악 파일을 넣어 주세요.")
-        project_dir = create_project(name, photo_paths, audio_path, folder_name=folder_name)
+        project_dir = create_project(name, photo_paths, None, folder_name=folder_name)
     save_storyboard(
         project_dir,
         {
             "preset": preset,
             "aspect": aspect,
             "cards": [],
-            "cinematic_auto": str(cinematic_auto).lower() in {"1", "true", "yes", "on"},
+            "cinematic_auto": False,
+            "lock_durations": True,
             "intro_title": name or "",
         },
     )
@@ -473,6 +473,41 @@ async def api_ui_simple_clips(
             return make_simple_clips(photo_paths, name)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/ui/output-codec")
+def api_output_codec_status(request: Request) -> dict[str, Any]:
+    """지금 컷 출력 코덱을 알려 줍니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 출력 코덱을 볼 수 있습니다.")
+    from modules.output_codec import status as codec_status
+
+    return codec_status()
+
+
+@app.post("/ui/output-codec")
+def api_output_codec_set(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """설정에서 고른 출력 코덱을 기억합니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 출력 코덱을 바꿀 수 있습니다.")
+    from modules.output_codec import set_codec
+
+    return set_codec(str(payload.get("codec") or "h264"))
+
+
+@app.post("/ui/open-save-folder")
+def api_ui_open_save_folder(request: Request) -> dict[str, Any]:
+    """촬영 컷이 저장된 폴더를 Finder로 엽니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 폴더를 열 수 있습니다.")
+    from server.cut_save import current_save_dir, ensure_save_dir
+
+    target = ensure_save_dir(current_save_dir())
+    subprocess.run(["open", str(target)], check=False)
+    return {"ok": True, "path": str(target)}
 
 
 @app.post("/ui/open-folder")
@@ -715,7 +750,8 @@ def api_cut_file(project_id: str, filename: str) -> FileResponse:
     path = project_dir / "output" / "cuts" / name
     if not path.is_file():
         raise HTTPException(status_code=404, detail="촬영 컷 영상이 없습니다.")
-    return FileResponse(path, media_type="video/mp4", filename=name)
+    media = "video/quicktime" if path.suffix.lower() == ".mov" else "video/mp4"
+    return FileResponse(path, media_type=media, filename=name)
 
 
 @app.get("/ui/photo-folder")
