@@ -118,8 +118,9 @@ PACKAGE_MOVES = {
     "갤러리 클래식": ("dolly_in", "pan", "dolly_out", "tilt"),
     "다이내믹 스토리": ("impact_zoom", "truck_left", "glide", "tilt", "truck_right", "impact_zoom"),
 }
-MIN_ZOOM = 1.0
-ENGINE_ID = "2d-frame-keep"
+MIN_ZOOM = 1.22
+ENGINE_ID = "2d-frame-move"
+MOTION_ZOOM_CAP = 1.35
 
 
 def normalize_speed(value: str | None) -> str:
@@ -412,11 +413,16 @@ def plan_base_zoom(
     motion_style: str = "연속 흐름",
 ) -> float:
     """
-    화면을 채우는 최소 자르기에서 시작합니다.
-    여백이 부족해도 확대를 올리지 않습니다. 확대 한도는 구도 판단이 정합니다.
+    카메라가 움직일 여유만 두고 시작합니다.
+    4배까지 올려 구도를 없애지는 않습니다.
     """
-    _ = (move, speed, duration, handheld, src_w, src_h, dst_w, dst_h, focus_x, focus_y, motion_style)
-    return 1.0
+    name = normalize_camera(move)
+    _ = (speed, duration, handheld, src_w, src_h, dst_w, dst_h, focus_x, focus_y, motion_style)
+    if name in {"dolly_in", "impact_zoom", "rotate_zoom", "glide", "perspective"}:
+        return 1.0
+    if name == "dolly_out":
+        return 1.28
+    return MIN_ZOOM
 
 
 def frame_pose(
@@ -447,18 +453,18 @@ def frame_pose(
     tilt = 0.0
 
     if name == "dolly_in":
-        # 3초 컷에서 최소 12%. 느림 12%, 보통 13.5%, 빠름 15%.
-        zoom = base_zoom + max(travel, _span(seconds, 0.12)) * p
+        # 3초 컷에서 시작과 끝이 분명히 다르게, 최소 22% 확대합니다.
+        zoom = base_zoom + max(travel, _span(seconds, 0.22)) * p
     elif name == "dolly_out":
-        zoom = base_zoom + max(travel, _span(seconds, 0.12)) * (1.0 - p)
+        zoom = base_zoom + max(travel, _span(seconds, 0.22)) * (1.0 - p)
     elif name == "truck_left":
-        pan_x = max(travel, _span(seconds, 0.10)) * (0.5 - p)
+        pan_x = max(travel, _span(seconds, 0.18)) * (0.5 - p)
     elif name == "truck_right":
-        pan_x = max(travel, _span(seconds, 0.10)) * (p - 0.5)
+        pan_x = max(travel, _span(seconds, 0.18)) * (p - 0.5)
     elif name == "pan":
-        pan_x = pan_direction(focus_x) * max(travel, _span(seconds, 0.10)) * (p - 0.5)
+        pan_x = pan_direction(focus_x) * max(travel, _span(seconds, 0.18)) * (p - 0.5)
     elif name == "tilt":
-        pan_y = tilt_direction(focus_y) * max(travel, _span(seconds, 0.10)) * (p - 0.5)
+        pan_y = tilt_direction(focus_y) * max(travel, _span(seconds, 0.18)) * (p - 0.5)
     elif name == "glide":
         # 3초 기준 확대 10%, 가로·세로 각 8%. 속도가 더 빠르면 그만큼 더 움직입니다.
         zoom_delta = max(travel, _span(seconds, 0.10))

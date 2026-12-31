@@ -1,8 +1,8 @@
 """
 제미나이가 사진마다 남길 구도와 확대 한도를 정합니다.
 
-엔진은 그 판단 안에서만 움직입니다. 여백이 부족하다고 확대를 4배까지 올리지 않습니다.
-제미나이 판단이 실패하면 확대를 키우지 않고, 화면을 채우는 최소 자르기만 합니다.
+남길 구도는 유지합니다. 확대 한도가 1.0에 묶여 움직임이 사라지지 않게 합니다.
+4배까지 키워 구도를 없애지는 않습니다.
 열쇠 값은 기록하지 않습니다.
 """
 
@@ -45,7 +45,7 @@ def fallback_framing(reason: str) -> dict[str, Any]:
         "keep_y": 0.0,
         "keep_w": 1.0,
         "keep_h": 1.0,
-        "max_zoom": 1.0,
+        "max_zoom": 1.22,
         "focus_x": 0.5,
         "focus_y": 0.5,
         "focus_from_model": False,
@@ -73,7 +73,7 @@ def normalize_framing(raw: dict[str, Any] | None, reason: str = "") -> dict[str,
     keep_w = min(max(keep_w, 0.2), 1.0 - keep_x)
     keep_h = min(max(keep_h, 0.2), 1.0 - keep_y)
     # 구도를 해치지 않는 한도만 받습니다. 4배 같은 큰 값은 받지 않습니다.
-    max_zoom = min(max(max_zoom, 1.0), 1.6)
+    max_zoom = min(max(max_zoom, 1.0), 1.35)
     focus_x = keep_x + keep_w / 2.0
     focus_y = keep_y + keep_h / 2.0
     focus_from_model = False
@@ -136,8 +136,9 @@ def _ask_photo(path: Path) -> dict[str, Any]:
         "주요 장면이 들어가는 영역을 고르세요. "
         "focus_x, focus_y 는 그 주요 장면의 중심입니다. "
         "max_zoom 은 그 구도를 해치지 않는 확대 한도입니다. "
-        "화면을 채운 상태를 1.0으로 보고, 더 다가가도 주요 장면이 남으면 1.0보다 크게 적으세요. "
-        "얼굴이 가장자리에 있어도 주요 장면이 사라질 만큼 확대하지 마세요. 보통 1.0에서 1.35 사이입니다. "
+        "화면을 채운 상태를 1.0으로 봅니다. 카메라가 움직이려면 조금 다가가야 합니다. "
+        "주요 장면이 남는 한 확대 한도는 보통 1.18에서 1.35 사이입니다. 1.0으로 묶지 마세요. "
+        "얼굴이 가장자리에 있어도 4배처럼 크게 확대하지 마세요. "
         "JSON만 답하세요. 형식: "
         '{"keep_x":0.08,"keep_y":0.04,"keep_w":0.84,"keep_h":0.86,"focus_x":0.48,"focus_y":0.32,"max_zoom":1.12}'
     )
@@ -265,17 +266,19 @@ def _window(
 
 
 def _keep_visible(window: tuple[float, float, float, float], framing: dict[str, Any], src_w: int, src_h: int) -> bool:
+    """주요 장면의 중심이 화면에 남으면 됩니다. 화면 비율 때문에 구도 일부가 빠지는 것과, 카메라 이동을 구분합니다."""
     left, top, right, bottom = window
     keep_left = float(framing["keep_x"]) * src_w
     keep_top = float(framing["keep_y"]) * src_h
     keep_right = (float(framing["keep_x"]) + float(framing["keep_w"])) * src_w
     keep_bottom = (float(framing["keep_y"]) + float(framing["keep_h"])) * src_h
-    # 화면을 채우느라 원래 사진 일부가 빠지는 것은 최소 자르기입니다.
-    # 다만 남길 구도가 화면 창보다 작으면, 그 구도는 창 안에 남아 있어야 합니다.
-    if keep_right - keep_left <= (right - left) + 1 and keep_bottom - keep_top <= (bottom - top) + 1:
-        return left <= keep_left + 1 and top <= keep_top + 1 and right >= keep_right - 1 and bottom >= keep_bottom - 1
-    # 남길 구도가 화면보다 크면, 화면이 그 구도 밖으로 나가지 않게 합니다.
-    return left >= keep_left - 1 and top >= keep_top - 1 and right <= keep_right + 1 and bottom <= keep_bottom + 1
+    focus_x = float(framing.get("focus_x") or 0.5) * src_w
+    focus_y = float(framing.get("focus_y") or 0.5) * src_h
+    if not (left - 1 <= focus_x <= right + 1 and top - 1 <= focus_y <= bottom + 1):
+        return False
+    overlap_w = min(right, keep_right) - max(left, keep_left)
+    overlap_h = min(bottom, keep_bottom) - max(top, keep_top)
+    return overlap_w > 0 and overlap_h > 0
 
 
 def fit_zoom_for_keep(framing: dict[str, Any], src_w: int, src_h: int, dst_w: int, dst_h: int) -> float:
@@ -293,8 +296,14 @@ def fit_zoom_for_keep(framing: dict[str, Any], src_w: int, src_h: int, dst_w: in
 
 
 def allowed_max_zoom(framing: dict[str, Any], src_w: int, src_h: int, dst_w: int, dst_h: int) -> float:
-    framed = min(float(framing.get("max_zoom") or 1.0), fit_zoom_for_keep(framing, src_w, src_h, dst_w, dst_h))
-    return max(1.0, framed)
+    """구도는 지키되, 움직임이 사라질 만큼 한도를 1.0에 묶지 않습니다. 4배까지는 올리지 않습니다."""
+    from modules.camera_moves import MIN_ZOOM, MOTION_ZOOM_CAP
+
+    gemini_max = float(framing.get("max_zoom") or MIN_ZOOM)
+    keep_fit = fit_zoom_for_keep(framing, src_w, src_h, dst_w, dst_h)
+    # 남길 구도가 화면보다 커서 1.0만 가능하다는 계산이어도, 움직임 여유는 남깁니다.
+    room = max(gemini_max, MIN_ZOOM, min(keep_fit, MOTION_ZOOM_CAP))
+    return max(MIN_ZOOM, min(MOTION_ZOOM_CAP, room))
 
 
 def constrain_pose(
@@ -305,12 +314,13 @@ def constrain_pose(
     dst_w: int,
     dst_h: int,
 ) -> dict[str, float]:
-    """확대와 이동을 구도 판단 안으로 줄입니다. 모자란 여백 때문에 확대를 올리지 않습니다."""
+    """확대와 이동을 구도 판단 안으로 줄입니다. 움직임이 사라질 만큼 확대를 1.0에 묶지 않습니다."""
+    from modules.camera_moves import MOTION_ZOOM_CAP
+
     focus_x = float(framing.get("focus_x") or 0.5)
     focus_y = float(framing.get("focus_y") or 0.5)
-    focus_x, focus_y = _focus_keeping_keep(framing, src_w, src_h, dst_w, dst_h, focus_x, focus_y, 1.0)
     max_zoom = allowed_max_zoom(framing, src_w, src_h, dst_w, dst_h)
-    zoom = min(max(1.0, float(pose.get("zoom") or 1.0)), max_zoom)
+    zoom = min(max(1.0, float(pose.get("zoom") or 1.0)), max_zoom, MOTION_ZOOM_CAP)
     pan_x = float(pose.get("pan_x") or 0.0)
     pan_y = float(pose.get("pan_y") or 0.0)
     angle = float(pose.get("angle") or 0.0)
@@ -328,11 +338,6 @@ def constrain_pose(
     if not visible(zoom, pan_x, pan_y):
         pan_x = 0.0
         pan_y = 0.0
-    if not visible(zoom, pan_x, pan_y):
-        zoom = 1.0
-        pan_x = 0.0
-        pan_y = 0.0
-    focus_x, focus_y = _focus_keeping_keep(framing, src_w, src_h, dst_w, dst_h, focus_x, focus_y, zoom)
     return {
         "zoom": float(zoom),
         "pan_x": float(pan_x),

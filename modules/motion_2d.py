@@ -1,9 +1,8 @@
 """
 사진에 움직임을 넣는 모듈.
 
-화면 비율에 맞춘 최소 자르기에서 시작합니다.
-제미나이가 정한 남길 구도와 확대 한도 안에서만 움직입니다.
-여백이 부족해도 확대를 올리지 않습니다.
+제미나이가 정한 남길 구도는 유지합니다.
+카메라가 움직이도록 조금 다가가되, 4배까지 키워 구도를 없애지는 않습니다.
 이동 속도는 초당 화면 비율로 맞추고, 기본은 초당 4~5%입니다.
 3초 컷이면 돌리는 약 12~15% 확대되고, 팬은 화면의 약 12~15%를 움직입니다.
 기본 곡선은 가운데가 일정한 속도이고, 양 끝 10%만 살짝 느려집니다.
@@ -38,8 +37,9 @@ from modules.camera_moves import (
     normalize_motion_style,
     normalize_speed,
     pick_auto_camera,
+    plan_base_zoom,
 )
-from modules.framing import constrain_pose, fallback_framing, framing_of, judge_project_framing
+from modules.framing import allowed_max_zoom, constrain_pose, fallback_framing, framing_of, judge_project_framing
 from modules.presets import get_preset, output_size, project_aspect
 from server.project_store import load_project_json, save_project_json
 
@@ -296,10 +296,25 @@ def render_clip(
     use_handheld = bool(handheld) or camera == "handheld"
     frame_count = max(2, int(round(duration * FPS)))
     framed = framing if isinstance(framing, dict) else fallback_framing("구도 판단 없음")
-    focus_x = float(framed.get("focus_x") if framed.get("ok") else 0.5)
-    focus_y = float(framed.get("focus_y") if framed.get("ok") else 0.5)
-    base_zoom = 1.0
-    max_zoom = 1.0
+    focus_x = float(framed.get("focus_x") or focus_x or 0.5)
+    focus_y = float(framed.get("focus_y") or focus_y or 0.5)
+    max_zoom = allowed_max_zoom(framed, src_w, src_h, width, height)
+    base_zoom = min(
+        max_zoom,
+        plan_base_zoom(
+            camera,
+            speed_name,
+            duration,
+            use_handheld,
+            src_w,
+            src_h,
+            width,
+            height,
+            focus_x,
+            focus_y,
+            style_name,
+        ),
+    )
     frames: list[np.ndarray] = []
     for i in range(frame_count):
         t = i / float(frame_count - 1)
@@ -317,8 +332,6 @@ def render_clip(
             base_zoom,
         )
         pose = constrain_pose(pose, framed, src_w, src_h, width, height)
-        focus_x = float(pose["focus_x"])
-        focus_y = float(pose["focus_y"])
         max_zoom = float(pose["max_zoom"])
         if use_pillar:
             frame = _render_blur_pillar_frame(
