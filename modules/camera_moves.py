@@ -119,7 +119,7 @@ PACKAGE_MOVES = {
     "다이내믹 스토리": ("impact_zoom", "truck_left", "glide", "tilt", "truck_right", "impact_zoom"),
 }
 MIN_ZOOM = 1.25
-ENGINE_ID = "2d-overscan-125"
+ENGINE_ID = "2d-output-travel"
 MOTION_ZOOM_CAP = 1.55
 DOLLY_AMOUNT = {"느림": 0.12, "보통": 0.15, "빠름": 0.18}
 PAN_AMOUNT = {"느림": 0.10, "보통": 0.125, "빠름": 0.15}

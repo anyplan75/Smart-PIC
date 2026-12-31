@@ -2,7 +2,7 @@
 사진에 움직임을 넣는 모듈.
 
 기본 오버스캔은 1.25배입니다.
-돌리는 12~18% 확대하거나 줄이고, 팬·틸트·트럭은 화면의 10~15%를 움직입니다.
+돌리는 12~18% 확대하거나 줄이고, 팬·틸트·트럭은 출력 화면의 10~15%를 움직입니다. 로그에는 출력 가로·세로와 이동 비율을 적습니다.
 대각선 글라이드는 10% 확대와 가로·세로 각 8% 이동, 미세 회전 줌은 12% 확대와 3~4도 회전입니다.
 기본 곡선은 선형이고, 양 끝 5%만 완화합니다.
 제미나이 구도 판단이 있으면 그 구도를 남기면서 이 이동량이 보이게 합니다.
@@ -32,6 +32,8 @@ from PIL import Image
 from modules.camera_moves import (
     CAMERA_MOVES,
     ENGINE_ID,
+    MOTION_ZOOM_CAP,
+    PAN_AMOUNT,
     frame_pose,
     motion_progress,
     normalize_camera,
@@ -64,6 +66,108 @@ def _load_bgr(path: Path) -> np.ndarray:
 def _cover_scale(src_w: int, src_h: int, dst_w: int, dst_h: int) -> float:
     """사진이 화면을 가득 채우도록 하는 최소 배율."""
     return max(dst_w / float(src_w), dst_h / float(src_h))
+
+
+PAN_MOVES = {"pan", "tilt", "truck_left", "truck_right"}
+
+
+def _output_shift(
+    start_cx: float,
+    start_cy: float,
+    start_scale: float,
+    end_cx: float,
+    end_cy: float,
+    end_scale: float,
+) -> tuple[float, float]:
+    """원본 중심 이동을 출력 화면 픽셀로 바꿉니다. 사진이 움직인 거리입니다."""
+    scale = (float(start_scale) + float(end_scale)) / 2.0
+    return (float(end_cx) - float(start_cx)) * scale, (float(end_cy) - float(start_cy)) * scale
+
+
+def _travel_ratio(camera: str, dx: float, dy: float, width: int, height: int) -> float:
+    """팬·트럭은 가로, 틸트는 세로 기준의 출력 이동 비율입니다."""
+    if camera == "tilt":
+        return abs(float(dy)) / max(float(height), 1.0)
+    return abs(float(dx)) / max(float(width), 1.0)
+
+
+def _pose_at(
+    camera: str,
+    progress: float,
+    speed_name: str,
+    duration: float,
+    focus_x: float,
+    focus_y: float,
+    handheld: bool,
+    time_sec: float,
+    zoom: float,
+    framed: dict[str, Any],
+    src_w: int,
+    src_h: int,
+    width: int,
+    height: int,
+) -> tuple[dict[str, float], float, float, float]:
+    pose = frame_pose(camera, progress, speed_name, duration, focus_x, focus_y, handheld, time_sec, zoom)
+    pose = constrain_pose(pose, framed, src_w, src_h, width, height)
+    cx, cy, scale = _view_center(
+        src_w, src_h, width, height, focus_x, focus_y, pose["zoom"], pose["pan_x"], pose["pan_y"]
+    )
+    return pose, cx, cy, scale
+
+
+def _ensure_output_travel_zoom(
+    camera: str,
+    speed_name: str,
+    duration: float,
+    focus_x: float,
+    focus_y: float,
+    handheld: bool,
+    style_name: str,
+    base_zoom: float,
+    max_zoom: float,
+    framed: dict[str, Any],
+    src_w: int,
+    src_h: int,
+    width: int,
+    height: int,
+) -> float:
+    """
+    팬·틸트·트럭이 출력 화면의 10~15%를 움직이게 합니다.
+    가장자리나 확대 상한 때문에 줄면, 4배가 아니라 1.55배 안에서 확대를 올립니다.
+    """
+    if camera not in PAN_MOVES:
+        return float(base_zoom)
+    target = float(PAN_AMOUNT[speed_name])
+    zoom = float(base_zoom)
+    cap = min(float(max_zoom), float(MOTION_ZOOM_CAP))
+    start_p = motion_progress(0.0, style_name, camera, duration)
+    end_p = motion_progress(1.0, style_name, camera, duration)
+    while True:
+        _sp, scx, scy, ss = _pose_at(
+            camera, start_p, speed_name, duration, focus_x, focus_y, handheld, 0.0, zoom, framed, src_w, src_h, width, height
+        )
+        _ep, ecx, ecy, es = _pose_at(
+            camera,
+            end_p,
+            speed_name,
+            duration,
+            focus_x,
+            focus_y,
+            handheld,
+            max(duration, 0.0),
+            zoom,
+            framed,
+            src_w,
+            src_h,
+            width,
+            height,
+        )
+        dx, dy = _output_shift(scx, scy, ss, ecx, ecy, es)
+        if _travel_ratio(camera, dx, dy, width, height) + 0.002 >= target:
+            return zoom
+        if zoom + 0.01 > cap:
+            return zoom
+        zoom = min(cap, zoom + 0.01)
 
 
 def _view_center(
@@ -324,10 +428,27 @@ def render_clip(
             style_name,
         ),
     )
+    base_zoom = _ensure_output_travel_zoom(
+        camera,
+        speed_name,
+        duration,
+        focus_x,
+        focus_y,
+        use_handheld,
+        style_name,
+        base_zoom,
+        max_zoom,
+        framed,
+        src_w,
+        src_h,
+        width,
+        height,
+    )
     frames: list[np.ndarray] = []
     start_zoom = base_zoom
     end_zoom = base_zoom
     start_cx = start_cy = end_cx = end_cy = 0.0
+    start_scale = end_scale = 1.0
     for i in range(frame_count):
         t = i / float(frame_count - 1)
         progress = motion_progress(t, style_name, camera, duration)
@@ -345,15 +466,17 @@ def render_clip(
         )
         pose = constrain_pose(pose, framed, src_w, src_h, width, height)
         max_zoom = float(pose["max_zoom"])
-        cx, cy, _scale = _view_center(
+        cx, cy, scale = _view_center(
             src_w, src_h, width, height, focus_x, focus_y, pose["zoom"], pose["pan_x"], pose["pan_y"]
         )
         if i == 0:
             start_zoom = float(pose["zoom"])
             start_cx, start_cy = float(cx), float(cy)
+            start_scale = float(scale)
         if i == frame_count - 1:
             end_zoom = float(pose["zoom"])
             end_cx, end_cy = float(cx), float(cy)
+            end_scale = float(scale)
         if use_pillar:
             frame = _render_blur_pillar_frame(
                 image,
@@ -383,10 +506,15 @@ def render_clip(
     _encode_frames(frames, out_path, width, height)
     zoom_delta = end_zoom - start_zoom
     center_delta = ((end_cx - start_cx) ** 2 + (end_cy - start_cy) ** 2) ** 0.5
+    dx_out, dy_out = _output_shift(start_cx, start_cy, start_scale, end_cx, end_cy, end_scale)
+    ratio_x = abs(dx_out) / max(float(width), 1.0)
+    ratio_y = abs(dy_out) / max(float(height), 1.0)
     print(
         f"첫 프레임 확대 {start_zoom:.4f} 중심 {start_cx:.2f},{start_cy:.2f} / "
         f"마지막 프레임 확대 {end_zoom:.4f} 중심 {end_cx:.2f},{end_cy:.2f} / "
-        f"확대 변화 {zoom_delta:.4f} 중심 이동 {center_delta:.2f}",
+        f"확대 변화 {zoom_delta:.4f} 중심 이동 {center_delta:.2f} / "
+        f"출력 {width}x{height} 가로 이동 {abs(dx_out):.2f}픽셀 {ratio_x * 100:.2f}% "
+        f"세로 이동 {abs(dy_out):.2f}픽셀 {ratio_y * 100:.2f}%",
         flush=True,
     )
     return {
@@ -410,6 +538,12 @@ def render_clip(
         "end_center": [round(end_cx, 2), round(end_cy, 2)],
         "zoom_delta": round(zoom_delta, 4),
         "center_delta": round(center_delta, 2),
+        "output_width": int(width),
+        "output_height": int(height),
+        "output_dx": round(dx_out, 2),
+        "output_dy": round(dy_out, 2),
+        "travel_ratio_x": round(ratio_x, 4),
+        "travel_ratio_y": round(ratio_y, 4),
     }
 
 

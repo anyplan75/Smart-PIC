@@ -341,7 +341,13 @@ def constrain_pose(
         else:
             pan_x *= 0.7
             pan_y *= 0.7
-            if not visible(zoom, pan_x, pan_y):
+            # 이동을 줄이기 전에 확대를 한 번 더 올려, 출력 화면 이동량이 남게 합니다.
+            trial = zoom
+            while trial + 0.02 <= max_zoom and not visible(trial, pan_x, pan_y):
+                trial = min(max_zoom, trial + 0.02)
+            if visible(trial, pan_x, pan_y):
+                zoom = trial
+            elif not visible(zoom, pan_x, pan_y):
                 pan_x *= 0.5
                 pan_y *= 0.5
     return {
