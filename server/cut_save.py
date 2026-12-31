@@ -45,9 +45,14 @@ def is_container_path(path: Path | str) -> bool:
     return "/Library/Containers/" in str(path)
 
 
+def pictures_dir() -> Path:
+    """이 맥 사용자의 사진 폴더입니다."""
+    return real_home() / "Pictures"
+
+
 def pictures_smart_pic() -> Path:
     """예전 기본값이던 사진 폴더의 Smart PIC 입니다. 기본 저장 위치로는 쓰지 않습니다."""
-    return real_home() / "Pictures" / FOLDER_NAME
+    return pictures_dir() / FOLDER_NAME
 
 
 def movies_smart_pic() -> Path:
@@ -55,12 +60,17 @@ def movies_smart_pic() -> Path:
     return real_home() / "Movies" / FOLDER_NAME
 
 
-def _is_old_pictures_default(path: Path) -> bool:
-    """예전에 기본으로 쓰던 사진 폴더 경로인지 봅니다."""
+def _resolved(path: Path) -> Path:
     try:
-        return path.expanduser().resolve() == pictures_smart_pic().resolve()
+        return path.expanduser().resolve()
     except OSError:
-        return path.expanduser() == pictures_smart_pic()
+        return path.expanduser()
+
+
+def _is_leftover_pictures_path(path: Path) -> bool:
+    """예전에 남은 사진 폴더 경로인지 봅니다. 사진 폴더 자체와 그 안의 Smart PIC 입니다."""
+    resolved = _resolved(path)
+    return resolved in {_resolved(pictures_dir()), _resolved(pictures_smart_pic())}
 
 
 def default_save_dir() -> Path:
@@ -68,7 +78,7 @@ def default_save_dir() -> Path:
     env = (os.getenv("SMARTPIC_CUT_SAVE_DIR") or "").strip()
     if env and not is_container_path(env):
         chosen = Path(env).expanduser()
-        if not _is_old_pictures_default(chosen):
+        if not _is_leftover_pictures_path(chosen):
             return chosen
     return movies_smart_pic()
 
@@ -103,10 +113,10 @@ def current_save_dir() -> Path:
     """지금 쓰는 저장 폴더입니다. 컨테이너 경로는 쓰지 않습니다."""
     settings = _read_settings()
     saved = _clean_path(str(settings.get("path") or ""))
-    # 예전 기본값만 동영상 폴더로 옮깁니다. 사용자가 나중에 사진 폴더를 직접 고르면 그대로 둡니다.
-    if saved is not None and _is_old_pictures_default(saved) and not settings.get("user_chose"):
+    # 예전에 남은 사진 폴더 경로는 동영상 폴더로 옮깁니다. 직접 고른 다른 폴더는 그대로 둡니다.
+    if saved is not None and _is_leftover_pictures_path(saved):
         _write_settings(movies_smart_pic(), user_chose=False)
-        return default_save_dir()
+        return movies_smart_pic()
     if saved is not None:
         return saved
     return default_save_dir()
@@ -192,6 +202,15 @@ def set_save_dir(raw_path: str) -> dict[str, Any]:
     target = Path(text).expanduser()
     if not target.is_absolute():
         raise ValueError("저장 폴더는 전체 경로로 알려 주세요.")
+    if _is_leftover_pictures_path(target):
+        target = movies_smart_pic()
+        try:
+            if save_dir_fd() is None:
+                target.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise PermissionError(PERMISSION_NOTE) from exc
+        _write_settings(target, user_chose=False)
+        return status()
     if target.exists() and not target.is_dir():
         raise ValueError("저장 위치는 폴더여야 합니다.")
     try:

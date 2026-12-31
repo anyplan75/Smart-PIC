@@ -527,17 +527,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         realHome().appendingPathComponent("Movies", isDirectory: true).appendingPathComponent("Smart PIC", isDirectory: true)
     }
 
-    /// 예전에 기본으로 쓰던 사진 폴더의 Smart PIC 입니다.
-    private func oldPicturesSaveDir() -> URL {
-        realHome().appendingPathComponent("Pictures", isDirectory: true).appendingPathComponent("Smart PIC", isDirectory: true)
+    /// 예전에 남은 사진 폴더와 그 안의 Smart PIC 입니다.
+    private func picturesDir() -> URL {
+        realHome().appendingPathComponent("Pictures", isDirectory: true)
     }
 
-    private func isOldPicturesDefault(_ url: URL) -> Bool {
-        url.standardizedFileURL.path == oldPicturesSaveDir().standardizedFileURL.path
+    private func oldPicturesSaveDir() -> URL {
+        picturesDir().appendingPathComponent("Smart PIC", isDirectory: true)
+    }
+
+    private func isLeftoverPicturesPath(_ url: URL) -> Bool {
+        let path = url.standardizedFileURL.path
+        return path == picturesDir().standardizedFileURL.path || path == oldPicturesSaveDir().standardizedFileURL.path
     }
 
     private func currentSaveDir() -> URL {
-        scopedSaveDir ?? defaultCutSaveDir()
+        if let scoped = scopedSaveDir, !isLeftoverPicturesPath(scoped) {
+            return scoped
+        }
+        return defaultCutSaveDir()
     }
 
     private func normalizeSaveChoice(_ url: URL) -> URL {
@@ -564,8 +572,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     /// 보안 상자에서는 폴더 고르기로 동영상 폴더 권한을 받고, 다음에도 그 권한을 씁니다.
     private func ensureSavePermission(allowPrompt: Bool) {
         if let bookmarked = loadBookmarkedSaveDir() {
-            // 예전 기본 저장 위치인 사진 폴더는 동영상 폴더로 바꿉니다.
-            if isOldPicturesDefault(bookmarked) {
+            // 예전에 남은 사진 폴더 경로는 동영상 폴더의 Smart PIC 로 바꿉니다.
+            if isLeftoverPicturesPath(bookmarked) {
+                scopedSaveDir?.stopAccessingSecurityScopedResource()
                 scopedSaveDir = nil
                 UserDefaults.standard.removeObject(forKey: saveBookmarkKey)
             } else {
@@ -574,11 +583,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             }
         }
         if isSandboxed() && allowPrompt, let chosen = askForSaveFolder() {
-            let folder = normalizeSaveChoice(chosen)
+            var folder = normalizeSaveChoice(chosen)
+            if isLeftoverPicturesPath(chosen) || isLeftoverPicturesPath(folder) {
+                folder = defaultCutSaveDir()
+            }
             _ = chosen.startAccessingSecurityScopedResource()
             _ = folder.startAccessingSecurityScopedResource()
             scopedSaveDir = folder
-            saveCutSaveBookmark(for: chosen)
+            saveCutSaveBookmark(for: folder)
         }
         inheritSaveFolder()
     }
@@ -710,12 +722,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             panel.directoryURL = self.scopedSaveDir ?? self.realHome().appendingPathComponent("Movies", isDirectory: true)
             panel.begin { result in
                 guard result == .OK, let chosen = panel.url else { return }
-                let folder = self.normalizeSaveChoice(chosen)
+                var folder = self.normalizeSaveChoice(chosen)
+                if self.isLeftoverPicturesPath(chosen) || self.isLeftoverPicturesPath(folder) {
+                    folder = self.defaultCutSaveDir()
+                }
                 self.scopedSaveDir?.stopAccessingSecurityScopedResource()
                 _ = chosen.startAccessingSecurityScopedResource()
                 _ = folder.startAccessingSecurityScopedResource()
                 self.scopedSaveDir = folder
-                self.saveCutSaveBookmark(for: chosen)
+                self.saveCutSaveBookmark(for: folder)
                 self.inheritSaveFolder()
                 DispatchQueue.global(qos: .userInitiated).async {
                     self.postCutSaveDir(folder.path)
