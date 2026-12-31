@@ -271,7 +271,7 @@ def _waveform_peaks(audio_path: Path, buckets: int = 240) -> list[float]:
 
 
 @app.get("/health")
-def health() -> dict[str, str | bool]:
+async def health() -> dict[str, str | bool]:
     """서버가 살아 있는지 확인합니다. 암호 값은 넣지 않습니다."""
     return {"status": "ok", "service": "Smart-PIC", "needs_code": True}
 
@@ -785,7 +785,7 @@ async def api_events(project_id: str) -> StreamingResponse:
 
     async def generate():
         while True:
-            snap = job_snapshot(project_id)
+            snap = await asyncio.to_thread(job_snapshot, project_id)
             yield f"data: {json.dumps(snap, ensure_ascii=False)}\n\n"
             if snap.get("status") in {"done", "review", "error", "cancelled", "idle", "prepared"}:
                 break

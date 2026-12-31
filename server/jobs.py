@@ -22,13 +22,12 @@ from server.cut_save import copy_cut_file, copy_exported_cuts, current_save_dir
 from server.project_store import load_project_json, save_project_json
 from server.storyboard import default_cards, restore_storyboard_order, save_storyboard
 
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 _JOBS: dict[str, dict[str, Any]] = {}
 
 
-def job_snapshot(project_id: str) -> dict[str, Any]:
-    with _LOCK:
-        job = dict(_JOBS.get(project_id) or {})
+def _snapshot_unlocked(project_id: str) -> dict[str, Any]:
+    job = dict(_JOBS.get(project_id) or {})
     if not job:
         return {
             "project_id": project_id,
@@ -40,6 +39,11 @@ def job_snapshot(project_id: str) -> dict[str, Any]:
         }
     job.pop("thread", None)
     return job
+
+
+def job_snapshot(project_id: str) -> dict[str, Any]:
+    with _LOCK:
+        return _snapshot_unlocked(project_id)
 
 
 def _update(project_id: str, **fields: Any) -> None:
@@ -313,7 +317,7 @@ def start_prepare(project_id: str, project_dir: Path) -> dict[str, Any]:
     with _LOCK:
         current = _JOBS.get(project_id) or {}
         if current.get("status") == "running":
-            return job_snapshot(project_id)
+            return _snapshot_unlocked(project_id)
         _JOBS[project_id] = {
             "project_id": project_id,
             "status": "running",
@@ -340,7 +344,7 @@ def start_job(project_id: str, project_dir: Path) -> dict[str, Any]:
     with _LOCK:
         current = _JOBS.get(project_id) or {}
         if current.get("status") == "running":
-            return job_snapshot(project_id)
+            return _snapshot_unlocked(project_id)
         _JOBS[project_id] = {
             "project_id": project_id,
             "status": "running",
@@ -612,7 +616,7 @@ def start_join_job(project_id: str, project_dir: Path) -> dict[str, Any]:
     with _LOCK:
         current = _JOBS.get(project_id) or {}
         if current.get("status") == "running":
-            return job_snapshot(project_id)
+            return _snapshot_unlocked(project_id)
         _JOBS[project_id] = {
             "project_id": project_id,
             "status": "running",
@@ -644,7 +648,7 @@ def start_cut_job(project_id: str, project_dir: Path, indexes: list[int] | None 
     with _LOCK:
         current = _JOBS.get(project_id) or {}
         if current.get("status") == "running":
-            return job_snapshot(project_id)
+            return _snapshot_unlocked(project_id)
         _JOBS[project_id] = {
             "project_id": project_id,
             "status": "running",
@@ -663,7 +667,7 @@ def start_review_action(project_id: str, project_dir: Path, action: str, clip_in
     with _LOCK:
         current = _JOBS.get(project_id) or {}
         if current.get("status") == "running":
-            return job_snapshot(project_id)
+            return _snapshot_unlocked(project_id)
         _JOBS[project_id] = {
             "project_id": project_id,
             "status": "running",

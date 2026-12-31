@@ -593,7 +593,16 @@ export default function App() {
 
   async function cancelJob() {
     if (!projectId) return;
-    await apiFetch(`/projects/${projectId}/cancel`, { method: "POST" });
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      const response = await apiFetch(`/projects/${projectId}/cancel`, { method: "POST", signal: controller.signal });
+      clearTimeout(timer);
+      if (!response.ok) throw new Error("취소를 보내지 못했습니다.");
+    } catch {
+      setError("서버가 응답하지 않아 취소하지 못했습니다. 앱을 다시 열어 주세요.");
+      setPhase("form");
+    }
   }
 
   async function loadGeminiKeyStatus() {
@@ -805,8 +814,36 @@ export default function App() {
         source.close();
       }
     };
-    source.onerror = () => source.close();
-    return () => source.close();
+    source.onerror = () => {
+      source.close();
+    };
+    let misses = 0;
+    const watch = setInterval(() => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3000);
+      fetch(apiUrl(`/projects/${projectId}/job`), { signal: controller.signal })
+        .then((response) => (response.ok ? response.json() : Promise.reject(new Error("진행 조회 실패"))))
+        .then((data) => {
+          misses = 0;
+          setJob(data);
+          if (data.status === "error" || data.status === "cancelled") {
+            setError(data.message || "작업이 멈췄습니다.");
+            setPhase("form");
+          }
+        })
+        .catch(() => {
+          misses += 1;
+          if (misses >= 2) {
+            setError("서버가 응답하지 않습니다. 앱을 다시 열어 주세요.");
+            setPhase("form");
+          }
+        })
+        .finally(() => clearTimeout(timer));
+    }, 2000);
+    return () => {
+      source.close();
+      clearInterval(watch);
+    };
   }, [phase, projectId, watchId]);
 
   async function loadPreview(id = projectId) {

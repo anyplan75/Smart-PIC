@@ -348,6 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         ensureSavePermission(allowPrompt: true)
 
         if !serverIsHealthy() {
+            stopUnresponsiveSmartPicServer()
             do {
                 try startServer(root: root, python: python)
                 startedServer = true
@@ -486,6 +487,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }.resume()
         _ = semaphore.wait(timeout: .now() + 3)
         return ok
+    }
+
+    /// 포트는 잡고 있지만 응답하지 않는 Smart-PIC 서버만 끕니다.
+    private func stopUnresponsiveSmartPicServer() {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        process.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-t"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            return
+        }
+        let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let pid = Int32(line.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 else { continue }
+            let command = processCommand(pid: pid)
+            let looksLikeOurs = command.contains("server.main") || command.contains("uvicorn") || command.localizedCaseInsensitiveContains("python")
+            guard looksLikeOurs else { continue }
+            kill(pid, SIGTERM)
+            Thread.sleep(forTimeInterval: 0.4)
+            if kill(pid, 0) == 0 {
+                kill(pid, SIGKILL)
+            }
+        }
+    }
+
+    private func processCommand(pid: Int32) -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/ps")
+        process.arguments = ["-p", String(pid), "-o", "command="]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            return ""
+        }
+        return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
     }
 
     private func serverIsHealthy() -> Bool {
