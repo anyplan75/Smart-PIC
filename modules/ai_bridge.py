@@ -5,8 +5,10 @@
 나중에 Kling, Veo 같은 다른 서비스를 같은 자리에 붙일 수 있습니다.
 지금은 Runway 한 곳만 실제로 구현합니다.
 
-열쇠는 코드에 넣지 않습니다. secrets/.env 또는 루트 .env 의
-RUNWAY_API_KEY 만 읽습니다. 열쇠가 없으면 호출하지 않습니다.
+열쇠는 코드에 넣지 않습니다. 제미나이·Veo 열쇠는 ~/Dev/.pass 를 먼저 읽고,
+없으면 앱 설정의 secrets/gemini.secret 을 씁니다.
+Runway 열쇠는 secrets/.env 또는 루트 .env 의 RUNWAY_API_KEY 만 읽습니다.
+열쇠가 없으면 호출하지 않습니다.
 검증용으로는 FakeVideoGenerator 만 씁니다. 돈이 나가는 호출을 하지 않습니다.
 """
 
@@ -23,16 +25,18 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 
+from modules.config import gemini_key_present, load_gemini_key
 from server.project_store import ROOT_DIR
 
 # 비밀 값이 있으면 비밀 파일에서만 읽습니다. 코드에는 넣지 않습니다.
 load_dotenv(ROOT_DIR / "secrets" / ".env")
 load_dotenv(ROOT_DIR / ".env")
+load_gemini_key()
 
 # 원본 사진의 얼굴·글자·구도를 바꾸지 않는 절제된 움직임만 요청합니다.
 DEFAULT_PROMPT = (
-    "Keep the original photograph unchanged. "
-    "Add only subtle, restrained cinematic motion. "
+    "Keep the original photograph and subject unchanged. "
+    "Add only very subtle, restrained cinematic motion. "
     "Do not change faces, objects, text, colors, or composition. "
     "No morphing, no new objects, no camera shake."
 )
@@ -42,6 +46,9 @@ RUNWAY_VERSION = "2024-11-06"
 RUNWAY_MODEL = "gen4_turbo"
 # 공식 안내: gen4_turbo 는 1초당 5크레딧, 1크레딧은 0.01달러.
 RUNWAY_USD_PER_SEC = 0.05
+# Veo 3.1 Fast, 소리 없는 1080p 영상. 공식 안내 1초당 0.10달러.
+VEO_MODEL = "veo-3.1-fast-generate-001"
+VEO_USD_PER_SEC = 0.10
 DEFAULT_USD_KRW = 1400.0
 DEFAULT_BUDGET_KRW = 3000
 DEFAULT_TIMEOUT_SEC = 120.0
@@ -90,16 +97,31 @@ def billed_seconds(duration_sec: float) -> int:
     return max(2, min(10, int(round(float(duration_sec) or 2.0))))
 
 
+def veo_seconds(duration_sec: float) -> int:
+    """Veo 3.1 은 4초, 6초, 8초만 받습니다."""
+    value = float(duration_sec) or 4.0
+    if value <= 4:
+        return 4
+    if value <= 6:
+        return 6
+    return 8
+
+
 def estimate_clip_cost(duration_sec: float) -> dict[str, Any]:
     """컷 하나의 예상 비용을 달러와 원화로 계산합니다."""
-    seconds = billed_seconds(duration_sec)
-    usd = round(seconds * RUNWAY_USD_PER_SEC, 4)
+    if adapter_name() == "veo":
+        seconds = veo_seconds(duration_sec)
+        rate = VEO_USD_PER_SEC
+    else:
+        seconds = billed_seconds(duration_sec)
+        rate = RUNWAY_USD_PER_SEC
+    usd = round(seconds * rate, 4)
     krw = int(round(usd * usd_krw_rate()))
     return {
         "seconds": seconds,
         "usd": usd,
         "krw": krw,
-        "usd_per_sec": RUNWAY_USD_PER_SEC,
+        "usd_per_sec": rate,
         "usd_krw": usd_krw_rate(),
     }
 
@@ -115,7 +137,7 @@ def estimate_storyboard_cost(cards: list[dict[str, Any]], cuts: list[dict[str, A
             continue
         photo = str(card.get("photo") or "")
         cut = cut_by_photo.get(photo) or {}
-        duration = float(cut.get("duration") or 4.0)
+        duration = float(card.get("duration") or cut.get("duration") or 3.0)
         cost = estimate_clip_cost(duration)
         total_krw += int(cost["krw"])
         total_usd += float(cost["usd"])
@@ -126,8 +148,8 @@ def estimate_storyboard_cost(cards: list[dict[str, Any]], cuts: list[dict[str, A
         "estimated_krw": total_krw,
         "items": items,
         "prompt": DEFAULT_PROMPT,
-        "service": "runway",
-        "model": RUNWAY_MODEL,
+        "service": "veo" if adapter_name() == "veo" else "runway",
+        "model": VEO_MODEL if adapter_name() == "veo" else RUNWAY_MODEL,
     }
 
 
@@ -138,7 +160,7 @@ def runway_key_present() -> bool:
 
 def adapter_name() -> str:
     """지금 쓸 연결 이름. 검증 때는 fake 를 씁니다."""
-    return (os.getenv("SMARTPIC_AI_ADAPTER") or "runway").strip().lower() or "runway"
+    return (os.getenv("SMARTPIC_AI_ADAPTER") or "veo").strip().lower() or "veo"
 
 
 def fake_mode() -> str:
@@ -150,31 +172,45 @@ def paid_calls_allowed() -> bool:
     return (os.getenv("SMARTPIC_AI_ALLOW_PAID") or "").strip() in {"1", "true", "yes", "on"}
 
 
+def service_key_present() -> bool:
+    """지금 연결에 필요한 열쇠가 있는지만 봅니다. 값은 돌려주지 않습니다."""
+    if adapter_name() == "runway":
+        return runway_key_present()
+    if adapter_name() == "fake":
+        return True
+    load_gemini_key()
+    return gemini_key_present()
+
+
 def ai_status() -> dict[str, Any]:
     """화면에 보여 줄 AI 연결 상태. 열쇠 값은 넣지 않습니다."""
     adapter = adapter_name()
-    key_ok = runway_key_present()
+    key_ok = service_key_present()
     if adapter == "fake":
         note = "검증용 가짜 연결입니다. 유료 호출을 하지 않습니다."
         ready = True
     elif not key_ok:
-        note = "Runway 열쇠가 없어 AI 컷은 2.5D로 바꿉니다."
+        note = "AI 열쇠가 없어 AI 컷은 2.5D로 바꿉니다."
         ready = False
     elif not paid_calls_allowed():
         note = "유료 호출이 꺼져 있어 AI 컷은 2.5D로 바꿉니다."
         ready = False
+    elif adapter == "veo":
+        note = "Veo로 AI 컷을 만들 수 있습니다."
+        ready = True
     else:
         note = "Runway로 AI 컷을 만들 수 있습니다."
         ready = True
     return {
         "adapter": adapter,
-        "service": "runway",
+        "service": adapter if adapter in {"veo", "runway", "fake"} else "veo",
         "key_present": key_ok,
         "paid_allowed": paid_calls_allowed(),
         "ready": ready,
         "note": note,
         "prompt": DEFAULT_PROMPT,
         "default_budget_krw": DEFAULT_BUDGET_KRW,
+        "model": VEO_MODEL if adapter == "veo" else RUNWAY_MODEL,
     }
 
 
@@ -369,12 +405,76 @@ class KlingVideoGenerator(BaseVideoGenerator):
 
 
 class VeoVideoGenerator(BaseVideoGenerator):
-    """나중에 Veo를 붙일 자리입니다. 지금은 호출하지 않습니다."""
+    """Google Veo 사진→영상 연결. 제미나이 열쇠가 있을 때만 부릅니다."""
 
     name = "veo"
 
-    def generate(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        raise AiBridgeError("Veo 연결은 아직 준비되지 않았습니다.")
+    def generate(
+        self,
+        image_path: Path,
+        output_path: Path,
+        duration_sec: float,
+        aspect: str,
+        prompt: str = DEFAULT_PROMPT,
+        timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    ) -> dict[str, Any]:
+        load_gemini_key()
+        if not gemini_key_present():
+            raise AiBridgeError("제미나이 열쇠가 없습니다.")
+        try:
+            from google import genai  # noqa: F401
+        except ImportError as exc:
+            raise AiBridgeError("제미나이 연결 모듈이 없습니다.") from exc
+        if not paid_calls_allowed():
+            raise AiBridgeError("유료 호출이 꺼져 있습니다.")
+
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
+        image = types.Image.from_file(location=str(image_path))
+        started = time.time()
+        try:
+            operation = client.models.generate_videos(
+                model=VEO_MODEL,
+                prompt=prompt or DEFAULT_PROMPT,
+                image=image,
+                config=types.GenerateVideosConfig(
+                    aspect_ratio="9:16" if str(aspect) == "9:16" else "16:9",
+                    duration_seconds=veo_seconds(duration_sec),
+                    number_of_videos=1,
+                    generate_audio=False,
+                ),
+            )
+            while not operation.done:
+                if time.time() - started > float(timeout_sec):
+                    raise AiTimeoutError("Veo 응답이 제한 시간을 넘겼습니다.")
+                time.sleep(5.0)
+                operation = client.operations.get(operation)
+        except AiTimeoutError:
+            raise
+        except Exception as exc:
+            raise AiBridgeError("Veo 영상 만들기가 실패했습니다.") from exc
+
+        videos = list(getattr(getattr(operation, "response", None), "generated_videos", None) or [])
+        if not videos:
+            videos = list(getattr(getattr(operation, "result", None), "generated_videos", None) or [])
+        if not videos:
+            raise AiBridgeError("Veo 영상을 받지 못했습니다.")
+        raw_path = Path(output_path).with_suffix(".veo.mp4")
+        video = getattr(videos[0], "video", videos[0])
+        try:
+            client.files.download(file=video, destination=str(raw_path))
+        except Exception as exc:
+            raise AiBridgeError("Veo 영상을 저장하지 못했습니다.") from exc
+        if not raw_path.is_file() or raw_path.stat().st_size <= 0:
+            raise AiBridgeError("Veo 영상 파일이 비어 있습니다.")
+        return {
+            "ok": True,
+            "service": self.name,
+            "model": VEO_MODEL,
+            "raw_path": str(raw_path),
+        }
 
 
 def get_generator(name: str | None = None) -> BaseVideoGenerator:
@@ -384,9 +484,9 @@ def get_generator(name: str | None = None) -> BaseVideoGenerator:
         return FakeVideoGenerator()
     if chosen == "kling":
         return KlingVideoGenerator()
-    if chosen == "veo":
-        return VeoVideoGenerator()
-    return RunwayVideoGenerator()
+    if chosen == "runway":
+        return RunwayVideoGenerator()
+    return VeoVideoGenerator()
 
 
 def generate_ai_clip(
@@ -404,8 +504,12 @@ def generate_ai_clip(
     """
     adapter = adapter_name()
     if adapter != "fake":
-        if not runway_key_present():
+        if adapter == "runway" and not runway_key_present():
             raise AiBridgeError("Runway 열쇠가 없어 AI 컷을 만들지 못했습니다.")
+        if adapter != "runway":
+            load_gemini_key()
+            if not gemini_key_present():
+                raise AiBridgeError("제미나이 열쇠가 없어 AI 컷을 만들지 못했습니다.")
         if not paid_calls_allowed():
             raise AiBridgeError("유료 호출이 꺼져 있어 AI 컷을 만들지 않았습니다.")
     generator = get_generator(adapter)
@@ -420,7 +524,9 @@ def generate_ai_clip(
     raw = Path(str(result.get("raw_path") or output_path))
     if raw.resolve() != Path(output_path).resolve() or adapter != "fake":
         normalize_ai_clip(raw, output_path, duration_sec, width, height)
-        if raw != output_path and raw.is_file() and raw.suffix == ".mp4" and raw.name.endswith(".runway.mp4"):
+        if raw != output_path and raw.is_file() and raw.suffix == ".mp4" and (
+            raw.name.endswith(".runway.mp4") or raw.name.endswith(".veo.mp4")
+        ):
             raw.unlink(missing_ok=True)
     elif adapter == "fake":
         # 가짜 영상도 최종 크기를 한 번 더 맞춥니다.

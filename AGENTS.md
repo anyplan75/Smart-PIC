@@ -1,7 +1,13 @@
 # Smart-PIC — 에이전트 안내
 
-사진과 음악을 받아 프로젝트 폴더를 만들고, 사진을 전처리한 뒤 음악에 맞춰 컷을 나누고, 최종 영상(`output/final.mp4`)과 Final Cut 타임라인(`output/timeline.fcpxml`)까지 만드는 도구입니다.
-Python + FastAPI 백엔드와 짧은 기본 화면이 있습니다. 사진을 넣고, 필요하면 음악을 고른 뒤 바로 결과를 받습니다. 스토리보드와 세부 설정은 필요할 때만 엽니다. 앱은 맥·폰·패드 세 개입니다. 영상은 맥에서만 만듭니다. 폰과 패드는 그 기기에서 되는 2D 작업만 합니다.
+## 포트
+
+- 원본은 `/Users/anyplan/Dev/포트배정.md` 입니다.
+- 이 앱 대역은 **43300–43399** 입니다. 여는 번호: 서버 43300, 화면 43330, 폰 43331, 패드 43332.
+- 다른 앱 번호를 쓰지 않습니다.
+- 3000·5173·8080·9000처럼 다른 회사 앱이 흔히 쓰는 번호와, 다른 우리 앱 번호는 쓰지 않습니다.
+
+맥 화면은 파이널 컷 프로용 고품질 개별 영상 컷 일괄 생성기입니다. 여러 사진을 각각 효과 있는 MP4 또는 MOV로 바꿔 지정 폴더에 저장하는 일만 합니다. 배경음악, 박자 분석, 전체 영상 합치기, 시나리오·자막은 맥 앱에 없습니다. Python + FastAPI 백엔드가 있습니다. 맥 촬영 컷은 제미나이가 사진마다 남길 구도를 정한 뒤, 기본 오버스캔 1.25배로 움직입니다. 돌리는 12~18% 확대·축소, 팬·틸트·트럭은 10~15% 이동합니다. 확대는 최대 1.55배이고, 4배까지 키워 구도를 없애지 않습니다. 일괄 방식은 2D, 2.5D, AI입니다. AI가 실패하면 그 컷만 2.5D로 바꿉니다. 앱은 맥·폰·패드 세 개이고, 세 앱은 합치지 않습니다. 폰과 패드는 그 기기에서 되는 2D 작업만 합니다.
 
 ## 먼저 읽을 것
 
@@ -19,7 +25,7 @@ python3.12 -m venv .venv
 .venv/bin/python -m server.cli motion --project 프로젝트폴더이름 --mode 25d --inpaint opencv --virtual-focus
 .venv/bin/python scripts/fetch_lama.py
 .venv/bin/python -m server.cli motion --project 프로젝트폴더이름 --mode 25d --inpaint lama --virtual-focus
-.venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
+.venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 43300
 cd app && npm install && npm run dev
 .venv/bin/python scripts/verify_phase1.py
 .venv/bin/python scripts/verify_phase2.py
@@ -28,9 +34,9 @@ cd app && npm install && npm run dev
 .venv/bin/python scripts/verify_ai.py
 ```
 
-AI 열쇠는 `secrets/.env`의 `RUNWAY_API_KEY`에만 둡니다. 유료 호출은 기본으로 꺼져 있습니다.
+제미나이 열쇠는 `~/Dev/.pass`를 먼저 읽고, 그 파일이 없거나 제미나이 키가 없으면 맥 앱 설정에 넣은 키(`secrets/gemini.secret`)를 씁니다. 키 값은 코드·화면·로그에 넣지 않습니다. Runway를 쓸 때만 `secrets/.env`의 `RUNWAY_API_KEY`를 둡니다. 유료 Veo 호출은 기본으로 꺼져 있습니다.
 
-화면 개발은 서버를 켠 뒤 `http://127.0.0.1:5173`을 엽니다.
+화면 개발은 서버를 켠 뒤 `http://127.0.0.1:43330`을 엽니다.
 
 맥 앱은 `scripts/build-mac-app.sh`로 만든 뒤 `Smart-PIC.app`을 더블클릭합니다. 폰은 `phone/`, 패드는 `pad/`에서 `npm run build && npx cap sync ios` 뒤에 시뮬레이터로 엽니다. Xcode 명령 앞에는 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`를 붙입니다. 예전 합친 앱 내보내기는 `scripts/ios-testflight-upload.sh`를 쓰고, 열쇠는 `~/.appstoreconnect/private_keys`만 읽습니다. 열쇠 값은 출력하지 않습니다.
 

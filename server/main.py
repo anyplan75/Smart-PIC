@@ -19,6 +19,10 @@ Smart-PIC FastAPI 서버.
   POST /ui/projects
   POST /ui/simple-clips
   POST /ui/open-folder
+  GET  /ui/cut-save
+  POST /ui/cut-save
+  GET  /ui/gemini-key
+  POST /ui/gemini-key
   POST /projects/{id}/storyboard
   GET  /projects/{id}/preview
   POST /projects/{id}/render
@@ -28,7 +32,7 @@ Smart-PIC FastAPI 서버.
   GET  /projects/{id}/fcpxml
 
 실행:
-  python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
+  python -m uvicorn server.main:app --host 127.0.0.1 --port 43300
 개인용으로 폰·패드가 붙게 하려면:
   서버켜기.command 를 더블클릭하거나
   zsh scripts/start-personal-server.sh
@@ -37,6 +41,8 @@ Smart-PIC FastAPI 서버.
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 import json
 import mimetypes
 import os
@@ -55,11 +61,14 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 
 from modules.ai_bridge import ai_status, estimate_storyboard_cost
+from modules.config import gemini_key_status, load_gemini_key, save_app_gemini_key
 from modules.audio_analyzer import analyze_project
 from modules.fcpxml_exporter import export_fcpxml
 from modules.presets import list_preset_names, load_presets
 from modules.preprocessor import preprocess_project
-from server.jobs import job_snapshot, request_cancel, start_job, start_review_action
+from server.cut_save import copy_cut_file, set_save_dir, status as cut_save_status
+from server.jobs import job_snapshot, request_cancel, start_cut_job, start_job, start_join_job, start_prepare, start_review_action
+from server.photo_folder import folder_status, preview_path, selected_photo_paths, set_photo_folder
 from server.review import review_payload
 from server.pipeline import (
     run_analyze,
@@ -80,6 +89,7 @@ from server.project_store import (
     list_projects,
     load_project_json,
     resolve_project,
+    save_project_json,
 )
 from server.connect_auth import (
     HEADER_NAME,
@@ -94,6 +104,8 @@ from server.storyboard import default_cards, save_storyboard
 # 비밀 값이 있으면 secrets/.env 또는 루트 .env 에서만 읽습니다. 코드에는 넣지 않습니다.
 load_dotenv(ROOT_DIR / "secrets" / ".env")
 load_dotenv(ROOT_DIR / ".env")
+# 제미나이 열쇠는 .pass를 먼저 읽고, 없으면 앱 설정 키를 씁니다. 화면에는 보내지 않습니다.
+load_gemini_key()
 
 
 def prepare_sandbox_mimetypes() -> None:
@@ -128,7 +140,7 @@ def prepare_sandbox_mimetypes() -> None:
 
 prepare_sandbox_mimetypes()
 
-PORT = int(os.getenv("SMARTPIC_PORT", "8765"))
+PORT = int(os.getenv("SMARTPIC_PORT", "43300"))
 prepare_connect_code()
 write_status(PORT)
 
@@ -140,8 +152,12 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://127.0.0.1:5173",
-        "http://localhost:5173",
+        "http://127.0.0.1:43330",
+        "http://localhost:43330",
+        "http://127.0.0.1:43331",
+        "http://localhost:43331",
+        "http://127.0.0.1:43332",
+        "http://localhost:43332",
         "capacitor://localhost",
         "ionic://localhost",
         "http://localhost",
@@ -151,6 +167,41 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# 이벤트 루프가 멈추면 서버가 스스로 끝나, 앱을 다시 열 때 새 서버를 켤 수 있습니다.
+_LOOP_BEAT = time.monotonic()
+_WATCHDOG_STARTED = False
+
+
+def _start_loop_watchdog() -> None:
+    global _WATCHDOG_STARTED
+    if _WATCHDOG_STARTED:
+        return
+    _WATCHDOG_STARTED = True
+
+    def watch() -> None:
+        time.sleep(20)
+        while True:
+            if time.monotonic() - _LOOP_BEAT > 12:
+                os._exit(1)
+            time.sleep(2)
+
+    threading.Thread(target=watch, name="smartpic-watchdog", daemon=True).start()
+
+
+@app.on_event("startup")
+async def _watch_event_loop() -> None:
+    global _LOOP_BEAT
+    _LOOP_BEAT = time.monotonic()
+    _start_loop_watchdog()
+
+    async def beat() -> None:
+        global _LOOP_BEAT
+        while True:
+            _LOOP_BEAT = time.monotonic()
+            await asyncio.sleep(1)
+
+    asyncio.create_task(beat())
 
 
 def _request_code(request: Request) -> str:
@@ -231,19 +282,23 @@ def _save_uploads(files: list[UploadFile], dest_dir: Path, allowed: set[str]) ->
 
 
 def _prepare_ui_project(project_dir: Path, preset: str, aspect: str) -> dict[str, Any]:
+    from modules.camera_moves import apply_card_durations
+
     preprocess_project(project_dir)
-    analyze_project(project_dir)
     data = load_project_json(project_dir)
-    return save_storyboard(
+    data = save_storyboard(
         project_dir,
         {
             "preset": preset,
             "aspect": aspect,
             "cards": default_cards(list(data.get("photos") or [])),
+            "lock_durations": True,
             "intro_title": data.get("name") or "",
-            "outro_text": "함께해 주셔서 고맙습니다",
         },
     )
+    data = apply_card_durations(data)
+    save_project_json(project_dir, data)
+    return load_project_json(project_dir)
 
 
 def _waveform_peaks(audio_path: Path, buckets: int = 240) -> list[float]:
@@ -262,7 +317,7 @@ def _waveform_peaks(audio_path: Path, buckets: int = 240) -> list[float]:
 
 
 @app.get("/health")
-def health() -> dict[str, str | bool]:
+async def health() -> dict[str, str | bool]:
     """서버가 살아 있는지 확인합니다. 암호 값은 넣지 않습니다."""
     return {"status": "ok", "service": "Smart-PIC", "needs_code": True}
 
@@ -317,7 +372,14 @@ def api_get_project(project_id: str) -> dict[str, Any]:
         project_dir = resolve_project(project_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return load_project_json(project_dir)
+    data = load_project_json(project_dir)
+    from modules.ai_director import public_recommend_note
+
+    notes = [public_recommend_note(note) for note in list(data.get("notes") or [])]
+    if notes != list(data.get("notes") or []):
+        data["notes"] = notes
+    save_project_json(project_dir, data)
+    return data
 
 
 @app.post("/projects")
@@ -337,6 +399,40 @@ async def api_create_project(
         project_dir = create_project(name, photo_paths, audio_path)
     data = load_project_json(project_dir)
     return JSONResponse({"project_id": project_dir.name, "project": data})
+
+
+@app.post("/ui/mac-projects")
+async def api_ui_mac_projects(
+    name: str = Form(""),
+    folder_name: str = Form(""),
+    preset: str = Form("따뜻한 필름"),
+    aspect: str = Form("16:9"),
+    cinematic_auto: str = Form("true"),
+    photos: list[UploadFile] = File(default=[]),
+    audio: UploadFile | None = File(default=None),
+) -> dict[str, Any]:
+    """맥 화면: 사진만 저장하고, 분석은 뒤에서 진행률과 함께 합니다."""
+    from server.storyboard import save_storyboard
+
+    with tempfile.TemporaryDirectory(prefix="smartpic_") as tmp:
+        tmp_dir = Path(tmp)
+        photo_paths = _save_uploads(photos or [], tmp_dir / "photos", IMAGE_EXTS)
+        if not photo_paths:
+            raise HTTPException(status_code=400, detail="사진을 한 장 이상 넣어 주세요.")
+        project_dir = create_project(name, photo_paths, None, folder_name=folder_name)
+    save_storyboard(
+        project_dir,
+        {
+            "preset": preset,
+            "aspect": aspect,
+            "cards": [],
+            "cinematic_auto": False,
+            "lock_durations": True,
+            "intro_title": name or "",
+        },
+    )
+    data = load_project_json(project_dir)
+    return {"project_id": project_dir.name, "project": data}
 
 
 @app.post("/ui/projects")
@@ -383,6 +479,41 @@ async def api_ui_simple_clips(
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+@app.get("/ui/output-codec")
+def api_output_codec_status(request: Request) -> dict[str, Any]:
+    """지금 컷 출력 코덱을 알려 줍니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 출력 코덱을 볼 수 있습니다.")
+    from modules.output_codec import status as codec_status
+
+    return codec_status()
+
+
+@app.post("/ui/output-codec")
+def api_output_codec_set(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """설정에서 고른 출력 코덱을 기억합니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 출력 코덱을 바꿀 수 있습니다.")
+    from modules.output_codec import set_codec
+
+    return set_codec(str(payload.get("codec") or "h264"))
+
+
+@app.post("/ui/open-save-folder")
+def api_ui_open_save_folder(request: Request) -> dict[str, Any]:
+    """촬영 컷이 저장된 폴더를 Finder로 엽니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 폴더를 열 수 있습니다.")
+    from server.cut_save import current_save_dir, ensure_save_dir
+
+    target = ensure_save_dir(current_save_dir())
+    subprocess.run(["open", str(target)], check=False)
+    return {"ok": True, "path": str(target)}
+
+
 @app.post("/ui/open-folder")
 def api_ui_open_folder(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     """맥에서만, 결과 폴더를 Finder로 엽니다."""
@@ -398,6 +529,111 @@ def api_ui_open_folder(payload: dict[str, Any], request: Request) -> dict[str, A
         raise HTTPException(status_code=404, detail="결과 폴더가 없습니다.")
     subprocess.run(["open", str(target)], check=False)
     return {"ok": True, "path": str(target)}
+
+
+@app.get("/ui/cut-save")
+def api_cut_save_status(request: Request) -> dict[str, Any]:
+    """지금 촬영 컷을 넣는 폴더를 알려 줍니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 저장 폴더를 볼 수 있습니다.")
+    return cut_save_status()
+
+
+@app.post("/ui/cut-save")
+def api_cut_save_set(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """설정에서 고른 폴더를 촬영 컷 저장 위치로 기억합니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 저장 폴더를 바꿀 수 있습니다.")
+    try:
+        return set_save_dir(str(payload.get("path") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"저장 폴더를 만들지 못했습니다: {exc}") from exc
+
+
+@app.post("/projects/{project_id}/cuts/{filename}/save")
+def api_cut_save_one(project_id: str, filename: str, request: Request) -> dict[str, Any]:
+    """이 컷 저장. 지정한 폴더에 같은 파일을 다시 넣습니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 컷을 저장할 수 있습니다.")
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    name = Path(filename).name
+    source = project_dir / "output" / "cuts" / name
+    if not source.is_file():
+        raise HTTPException(status_code=404, detail="촬영 컷 영상이 없습니다.")
+    previous = None
+    data = load_project_json(project_dir)
+    for item in list((data.get("video") or {}).get("cut_files") or []):
+        if str(item.get("file")) == name and item.get("saved_path"):
+            previous = Path(str(item.get("saved_path")))
+            break
+    try:
+        saved = copy_cut_file(project_dir, source, existing=previous)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"컷을 저장하지 못했습니다: {exc}") from exc
+    data = load_project_json(project_dir)
+    video = dict(data.get("video") or {})
+    files = []
+    for item in list(video.get("cut_files") or []):
+        next_item = dict(item)
+        if str(next_item.get("file")) == name:
+            next_item["saved_path"] = str(saved)
+        files.append(next_item)
+    video["cut_files"] = files
+    data["video"] = video
+    save_project_json(project_dir, data)
+    return {"ok": True, "file": name, "saved_path": str(saved), "save_dir": cut_save_status()["path"]}
+
+
+@app.post("/projects/{project_id}/audio")
+async def api_project_audio(project_id: str, audio: UploadFile = File(...)) -> dict[str, Any]:
+    """세부 모드에서 고른 배경음악을 프로젝트에 넣습니다."""
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    suffix = Path(audio.filename or "").suffix.lower()
+    if suffix not in AUDIO_EXTS:
+        raise HTTPException(status_code=400, detail="이 음악 파일은 받을 수 없습니다.")
+    audio_dir = project_dir / "audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    for old in audio_dir.iterdir():
+        if old.is_file():
+            old.unlink()
+    dest = audio_dir / f"source{suffix}"
+    dest.write_bytes(await audio.read())
+    data = load_project_json(project_dir)
+    data["audio_file"] = f"audio/{dest.name}"
+    save_project_json(project_dir, data)
+    analyze_project(project_dir)
+    return {"project_id": project_id, "project": load_project_json(project_dir)}
+
+
+@app.post("/projects/{project_id}/scenario")
+def api_scenario(project_id: str) -> dict[str, Any]:
+    """세부 모드: 제미나이가 사진을 보고 시나리오와 컷 추천을 채웁니다. 열쇠 값은 돌려주지 않습니다."""
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    from modules.ai_director import public_recommend_error, recommend_project
+
+    try:
+        data = recommend_project(project_dir)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=public_recommend_error(exc)) from exc
+    return {"project_id": project_id, "project": data}
 
 
 @app.post("/projects/{project_id}/storyboard")
@@ -467,6 +703,136 @@ def api_audio(project_id: str) -> FileResponse:
     return FileResponse(path)
 
 
+@app.post("/projects/{project_id}/prepare")
+def api_prepare(project_id: str) -> dict[str, Any]:
+    """세부 모드: 사진·음악 분석을 뒤에서 하고 카드를 준비합니다."""
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return start_prepare(project_id, project_dir)
+
+
+@app.post("/projects/{project_id}/cuts")
+async def api_cuts(project_id: str, request: Request) -> dict[str, Any]:
+    """사진마다 촬영 컷 영상을 하나씩 만듭니다. 이어 붙이지 않습니다."""
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    indexes = None
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if isinstance(payload, dict) and payload.get("indexes") is not None:
+        indexes = [int(item) for item in list(payload.get("indexes") or [])]
+    try:
+        return start_cut_job(project_id, project_dir, indexes)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/projects/{project_id}/cuts")
+def api_cut_list(project_id: str) -> dict[str, Any]:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    data = load_project_json(project_dir)
+    files = list((data.get("video") or {}).get("cut_files") or [])
+    return {"project_id": project_id, "cuts": files}
+
+
+@app.get("/projects/{project_id}/cuts/{filename}")
+def api_cut_file(project_id: str, filename: str) -> FileResponse:
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    name = Path(filename).name
+    path = project_dir / "output" / "cuts" / name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="촬영 컷 영상이 없습니다.")
+    media = "video/quicktime" if path.suffix.lower() == ".mov" else "video/mp4"
+    return FileResponse(path, media_type=media, filename=name)
+
+
+@app.get("/ui/photo-folder")
+def api_photo_folder_status(request: Request) -> dict[str, Any]:
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 사진 폴더를 볼 수 있습니다.")
+    return folder_status()
+
+
+@app.post("/ui/photo-folder")
+def api_photo_folder_set(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 사진 폴더를 고를 수 있습니다.")
+    try:
+        return set_photo_folder(str(payload.get("path") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/ui/photo-folder/preview/{filename}")
+def api_photo_folder_preview(filename: str, request: Request) -> FileResponse:
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 사진 폴더를 볼 수 있습니다.")
+    try:
+        path = preview_path(filename)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(path)
+
+
+@app.post("/ui/mac-projects-from-folder")
+def api_mac_projects_from_folder(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """세부 모드: 고른 폴더에서 필요한 사진만 프로젝트로 만듭니다."""
+    from server.storyboard import save_storyboard
+
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 사진 폴더를 쓸 수 있습니다.")
+    try:
+        photo_paths = selected_photo_paths(list(payload.get("names") or []))
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    folder_name = str(payload.get("folder_name") or folder_status().get("name") or "")
+    name = str(payload.get("name") or "")
+    preset = str(payload.get("preset") or "따뜻한 필름")
+    aspect = str(payload.get("aspect") or "16:9")
+    project_dir = create_project(name, photo_paths, None, folder_name=folder_name)
+    save_storyboard(
+        project_dir,
+        {
+            "preset": preset,
+            "aspect": aspect,
+            "cards": [],
+            "cinematic_auto": True,
+            "intro_title": name or "",
+        },
+    )
+    data = load_project_json(project_dir)
+    return {"project_id": project_dir.name, "project": data}
+
+
+@app.post("/projects/{project_id}/join")
+def api_join(project_id: str) -> dict[str, Any]:
+    """세부 모드: 사진별 컷을 이어 긴 영상을 만듭니다."""
+    try:
+        project_dir = resolve_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    try:
+        return start_join_job(project_id, project_dir)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/projects/{project_id}/render")
 def api_render(project_id: str) -> dict[str, Any]:
     try:
@@ -496,9 +862,9 @@ async def api_events(project_id: str) -> StreamingResponse:
 
     async def generate():
         while True:
-            snap = job_snapshot(project_id)
+            snap = await asyncio.to_thread(job_snapshot, project_id)
             yield f"data: {json.dumps(snap, ensure_ascii=False)}\n\n"
-            if snap.get("status") in {"done", "review", "error", "cancelled", "idle"}:
+            if snap.get("status") in {"done", "review", "error", "cancelled", "idle", "prepared"}:
                 break
             await asyncio.sleep(0.4)
 
@@ -522,9 +888,35 @@ def api_final(project_id: str) -> FileResponse:
     return FileResponse(path, media_type="video/mp4", filename="final.mp4")
 
 
+@app.get("/ui/gemini-key")
+def api_gemini_key_status(request: Request) -> dict[str, Any]:
+    """제미나이 키가 있는지만 알려 줍니다. 키 값은 넣지 않습니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 제미나이 키 설정을 볼 수 있습니다.")
+    load_gemini_key()
+    return gemini_key_status()
+
+
+@app.post("/ui/gemini-key")
+def api_gemini_key_save(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """설정에서 넣은 제미나이 키를 비밀 파일에 저장합니다. 키 값은 응답에 넣지 않습니다."""
+    client = request.client.host if request.client else ""
+    if not is_loopback(client):
+        raise HTTPException(status_code=403, detail="이 맥에서만 제미나이 키를 넣을 수 있습니다.")
+    try:
+        save_app_gemini_key(str(payload.get("key") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="제미나이 키를 저장하지 못했습니다.") from exc
+    return gemini_key_status()
+
+
 @app.get("/ai/status")
 def api_ai_status() -> dict[str, Any]:
     """열쇠 값은 빼고, AI 연결이 준비됐는지만 알려 줍니다."""
+    load_gemini_key()
     return ai_status()
 
 
@@ -713,10 +1105,15 @@ def run() -> None:
     """python -m server.main 으로 서버를 켤 때 사용합니다."""
     import uvicorn
 
+    from scripts.ensure_gemini_module import main as ensure_gemini_module
+
+    # 모듈이 없어도 화면은 켭니다. 앱을 다시 열 때 설치를 시도합니다.
+    ensure_gemini_module()
+
     personal = os.getenv("SMARTPIC_PERSONAL", "").strip() in {"1", "true", "yes", "on"}
     default_host = "0.0.0.0" if personal else "127.0.0.1"
     host = os.getenv("SMARTPIC_HOST", default_host)
-    port = int(os.getenv("SMARTPIC_PORT", "8765"))
+    port = int(os.getenv("SMARTPIC_PORT", "43300"))
     write_status(port)
     uvicorn.run("server.main:app", host=host, port=port, reload=False)
 

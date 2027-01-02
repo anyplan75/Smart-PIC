@@ -4,7 +4,7 @@ export const PRESETS = [
   { id: "차분한 다큐", filter: "saturate(0.82) contrast(1.04) brightness(1.02) hue-rotate(-8deg)" },
 ];
 
-export const ASPECTS = ["16:9", "21:9", "9:16"];
+export const ASPECTS = ["21:9", "16:9", "9:16"];
 export const FITS = [
   { id: "crop", label: "자르기" },
   { id: "blur_pillar", label: "흐린 배경" },

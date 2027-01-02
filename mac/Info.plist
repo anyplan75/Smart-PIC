@@ -21,7 +21,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>11</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>
@@ -35,5 +35,7 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>이 맥 안에서 Smart-PIC 서버와 편집 화면이 서로 이야기하기 위해 로컬 네트워크를 사용합니다.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>촬영 컷을 동영상 폴더의 Smart PIC에 저장하기 위해 동영상 폴더를 사용합니다.</string>
 </dict>
 </plist>

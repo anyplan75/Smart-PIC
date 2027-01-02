@@ -16,12 +16,14 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 import soundfile as sf
 from PIL import Image, ImageDraw, ImageFont
 
+from modules.output_codec import current_codec, ffmpeg_video_args, graded_name
 from modules.presets import final_canvas, get_preset, output_size, project_aspect
 from server.project_store import ROOT_DIR, find_audio, load_project_json, save_project_json
 
@@ -82,7 +84,12 @@ def _checkpoint_ok(clip_info: dict[str, Any], graded_path: Path, source_path: Pa
     return True
 
 
-def pass1_grade_clips(project_dir: Path, preset_name: str | None = None) -> dict[str, Any]:
+def pass1_grade_clips(
+    project_dir: Path,
+    preset_name: str | None = None,
+    progress: Callable[[int, int, str], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
     """
     1차 후처리: 컷마다 따로 FFmpeg를 실행합니다.
     이미 처리된 컷은 건너뜁니다.
@@ -120,25 +127,37 @@ def pass1_grade_clips(project_dir: Path, preset_name: str | None = None) -> dict
 
     lut_escaped = str(lut_path).replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
 
-    for item in motion_clips:
+    total = len(motion_clips)
+    if progress and total:
+        progress(0, total, f"{total}장 중 색을 맞출 컷을 준비하는 중입니다")
+
+    for step, item in enumerate(motion_clips, start=1):
+        if cancelled and cancelled():
+            raise RuntimeError("cancelled")
         name = item.get("file")
         source = clips_dir / str(name)
-        graded = graded_dir / str(name)
+        graded = graded_dir / graded_name(str(name))
         previous = checkpoints.get(str(name)) or {}
+        if progress:
+            progress(step - 1, total, f"{total}장 중 {step}번째 컷의 색을 맞추는 중입니다")
         if _checkpoint_ok(previous, graded, source):
             skipped += 1
+            if progress:
+                progress(step, total, f"{total}장 중 {step}번째 컷은 이미 색을 맞춰 두었습니다")
             continue
         if not source.is_file():
             continue
         # 컷 하나만 처리하는 짧은 명령입니다.
+        look = ""
+        if not item.get("look_applied"):
+            look = f"vignette=angle={angle:.3f},noise=alls={grain}:allf=t,"
         vf = (
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
             f"fps={FPS},"
             f"lut3d=file='{lut_escaped}',"
-            f"vignette=angle={angle:.3f},"
-            f"noise=alls={grain}:allf=t,"
-            f"format=yuv420p"
+            f"{look}"
+            f"{'format=yuv422p10le' if current_codec() == 'prores_lt' else 'format=yuv420p'}"
         )
         cmd = [
             "ffmpeg",
@@ -148,27 +167,18 @@ def pass1_grade_clips(project_dir: Path, preset_name: str | None = None) -> dict
             "-vf",
             vf,
             "-an",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-preset",
-            "veryfast",
-            "-colorspace",
-            "bt709",
-            "-color_primaries",
-            "bt709",
-            "-color_trc",
-            "bt709",
+            *ffmpeg_video_args(),
             str(graded),
         ]
         _run(cmd)
         checkpoints[str(name)] = {
             "done": True,
-            "graded": f"clips/graded/{name}",
+            "graded": f"clips/graded/{graded.name}",
             "preset": preset["name"],
         }
         processed += 1
+        if progress:
+            progress(step, total, f"{total}장 중 {step}번째 컷의 색을 맞췄습니다")
         # 컷 하나가 끝날 때마다 저장해, 중간에 멈춰도 이어서 할 수 있습니다.
         pass1["clips"] = checkpoints
         pass1["skipped"] = skipped
@@ -261,15 +271,14 @@ def _apply_titles_and_letterbox(
     src: Path,
     dst: Path,
     title_png: Path,
-    outro_png: Path,
+    outro_png: Path | None,
     aspect: str,
     duration: float,
 ) -> None:
-    """21:9 여백과 도입 제목, 마무리 자막을 올립니다."""
+    """21:9 여백과 도입 제목을 올립니다. 마무리 문구가 있을 때만 끝에 자막을 넣습니다."""
     intro_end = min(3.0, max(1.2, duration * 0.12))
     outro_start = max(0.0, duration - min(3.0, max(1.2, duration * 0.12)))
     filters = []
-    # 입력이 3개: 영상, 제목 그림, 자막 그림
     canvas_w, canvas_h = final_canvas(aspect)
     if aspect == "21:9":
         # 영화처럼 위아래 검은 여백을 넣어 16:9 화면 안에 21:9를 둡니다.
@@ -282,9 +291,12 @@ def _apply_titles_and_letterbox(
     filters.append(
         f"[base][1:v]overlay=0:0:enable='between(t,0,{intro_end:.3f})'[titled]"
     )
-    filters.append(
-        f"[titled][2:v]overlay=0:0:enable='between(t,{outro_start:.3f},{duration:.3f})'[vout]"
-    )
+    if outro_png is not None:
+        filters.append(
+            f"[titled][2:v]overlay=0:0:enable='between(t,{outro_start:.3f},{duration:.3f})'[vout]"
+        )
+    else:
+        filters.append("[titled]copy[vout]")
     cmd = [
         "ffmpeg",
         "-y",
@@ -292,8 +304,10 @@ def _apply_titles_and_letterbox(
         str(src),
         "-i",
         str(title_png),
-        "-i",
-        str(outro_png),
+    ]
+    if outro_png is not None:
+        cmd.extend(["-i", str(outro_png)])
+    cmd.extend([
         "-filter_complex",
         ";".join(filters),
         "-map",
@@ -312,7 +326,7 @@ def _apply_titles_and_letterbox(
         "-color_trc",
         "bt709",
         str(dst),
-    ]
+    ])
     _run(cmd)
     _ = canvas_h  # 화면 높이 설명용. 실제 값은 필터 안에 있습니다.
 
@@ -460,12 +474,14 @@ def pass2_assemble(project_dir: Path, preset_name: str | None = None) -> dict[st
 
     # 제목 그림은 최종 화면 크기에 맞춥니다. 21:9는 여백을 포함한 1920x1080입니다.
     title_png = output_dir / "title.png"
-    outro_png = output_dir / "outro.png"
     story = data.get("storyboard") or {}
     title_text = str(story.get("intro_title") or data.get("name") or "SmartPIC")
-    outro_text = str(story.get("outro_text") or "Smart-PIC")
+    outro_text = str(story.get("outro_text") or "").strip()
     _make_title_png(title_png, title_text, canvas_w, canvas_h, 0.18)
-    _make_title_png(outro_png, outro_text, canvas_w, canvas_h, 0.82)
+    outro_png = None
+    if outro_text:
+        outro_png = output_dir / "outro.png"
+        _make_title_png(outro_png, outro_text, canvas_w, canvas_h, 0.82)
     _apply_titles_and_letterbox(assembled, titled, title_png, outro_png, aspect, assembled_duration)
 
     music_duration = float((data.get("audio") or {}).get("duration_sec") or assembled_duration)

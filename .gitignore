@@ -10,6 +10,7 @@ __pycache__/
 .env.local
 secrets/.env
 secrets/*.secret
+secrets/gemini.secret
 secrets/connect-status.json
 .pass
 
