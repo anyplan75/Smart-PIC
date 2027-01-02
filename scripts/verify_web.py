@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
 from modules.fcpxml_exporter import validate_fcpxml
 from modules.presets import output_size
 
-API = "http://127.0.0.1:8765"
+API = "http://127.0.0.1:43300"
 PHOTOS = ROOT / "samples" / "generated" / "photos"
 AUDIO = ROOT / "samples" / "generated" / "beat.wav"
 

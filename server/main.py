@@ -32,7 +32,7 @@ Smart-PIC FastAPI 서버.
   GET  /projects/{id}/fcpxml
 
 실행:
-  python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
+  python -m uvicorn server.main:app --host 127.0.0.1 --port 43300
 개인용으로 폰·패드가 붙게 하려면:
   서버켜기.command 를 더블클릭하거나
   zsh scripts/start-personal-server.sh
@@ -140,7 +140,7 @@ def prepare_sandbox_mimetypes() -> None:
 
 prepare_sandbox_mimetypes()
 
-PORT = int(os.getenv("SMARTPIC_PORT", "8765"))
+PORT = int(os.getenv("SMARTPIC_PORT", "43300"))
 prepare_connect_code()
 write_status(PORT)
 
@@ -152,8 +152,12 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://127.0.0.1:5173",
-        "http://localhost:5173",
+        "http://127.0.0.1:43330",
+        "http://localhost:43330",
+        "http://127.0.0.1:43331",
+        "http://localhost:43331",
+        "http://127.0.0.1:43332",
+        "http://localhost:43332",
         "capacitor://localhost",
         "ionic://localhost",
         "http://localhost",
@@ -1109,7 +1113,7 @@ def run() -> None:
     personal = os.getenv("SMARTPIC_PERSONAL", "").strip() in {"1", "true", "yes", "on"}
     default_host = "0.0.0.0" if personal else "127.0.0.1"
     host = os.getenv("SMARTPIC_HOST", default_host)
-    port = int(os.getenv("SMARTPIC_PORT", "8765"))
+    port = int(os.getenv("SMARTPIC_PORT", "43300"))
     write_status(port)
     uvicorn.run("server.main:app", host=host, port=port, reload=False)
 

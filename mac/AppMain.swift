@@ -72,7 +72,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var scopedPhotoDir: URL?
     private var saveDirFD: Int32 = -1
     private var projectRootURL: URL?
-    private let port = 8765
+    private let port = 43300
+    /// 예전에 쓰던 서버 번호입니다. 남아 있는 옛 서버만 끌 때 봅니다.
+    private let legacyPort = 8765
     private let bookmarkKey = "smartpic.projectRootBookmark"
     private let saveBookmarkKey = "smartpic.cutSaveBookmark"
     private let darkBackground = NSColor(srgbRed: 17 / 255, green: 17 / 255, blue: 17 / 255, alpha: 1)
@@ -203,6 +205,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             if serverPID > 0 {
                 kill(serverPID, SIGTERM)
             }
+            // 번호가 43300으로 바뀐 뒤에도, 이 앱이 켠 서버를 놓치지 않고 끕니다.
+            stopSmartPicServersOnOurPorts()
         }
         scopedRoot?.stopAccessingSecurityScopedResource()
         scopedSaveDir?.stopAccessingSecurityScopedResource()
@@ -489,13 +493,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         return ok
     }
 
+    /// 명령줄에 Smart-PIC 서버가 보이는지 봅니다.
+    /// 맥 앱은 `python -m server.main`으로 켜므로, 번호가 명령줄에 없어도 우리 서버입니다.
+    /// 지금 서버 번호 43300과, 예전에 남은 8765를 함께 봅니다.
+    private func isSmartPicServerCommand(_ command: String) -> Bool {
+        if command.contains("server.main") {
+            return true
+        }
+        let mentionsOurPort = command.contains(String(port)) || command.contains(String(legacyPort))
+        return command.contains("uvicorn") && mentionsOurPort
+    }
+
     /// 포트는 잡고 있지만 응답하지 않는 Smart-PIC 서버만 끕니다.
+    /// 지금 번호는 43300이고, 예전에 남은 8765 서버도 같이 끕니다.
     /// TestFlight 맥 앱은 보안 상자 안이라 lsof와 ps를 쓰지 않고, 프로세스 목록을 직접 읽습니다.
     private func stopUnresponsiveSmartPicServer() {
+        stopSmartPicServersOnOurPorts()
+    }
+
+    private func stopSmartPicServersOnOurPorts() {
         for pid in allProcessIDs() {
             let command = processArguments(pid: pid)
-            let looksLikeOurs = command.contains("server.main") || command.contains("uvicorn")
-            guard looksLikeOurs else { continue }
+            guard isSmartPicServerCommand(command) else { continue }
             kill(pid, SIGTERM)
             Thread.sleep(forTimeInterval: 0.4)
             if kill(pid, 0) == 0 {

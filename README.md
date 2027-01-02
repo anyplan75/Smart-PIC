@@ -38,11 +38,11 @@ python3.12 -m venv .venv
 .venv/bin/python -m server.cli motion --project 프로젝트폴더이름 --mode 25d --inpaint lama --virtual-focus
 
 # 서버를 켭니다
-.venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 8765
+.venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 43300
 
 # 다른 터미널에서 화면
 cd app && npm install && npm run dev
-# 브라우저에서 http://127.0.0.1:5173
+# 브라우저에서 http://127.0.0.1:43330
 
 # 아이폰 앱 화면 파일을 다시 넣을 때
 cd app && npm run build && npx cap sync ios

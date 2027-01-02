@@ -23,7 +23,7 @@ from server.project_store import PROJECTS_DIR, load_project_json
 
 SAMPLES = ROOT / "samples" / "generated"
 PHOTOS = SAMPLES / "photos"
-API = "http://127.0.0.1:8765"
+API = "http://127.0.0.1:43300"
 
 
 class Check:
